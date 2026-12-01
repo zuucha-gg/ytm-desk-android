@@ -1977,7 +1977,7 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                                 var updateInstalling by remember { mutableStateOf(false) }
                                 SettingsGroup("版本与更新") {
                                     val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
-                                    Text("YTM Desk Next ${version.orEmpty()} · gemini 3.8 flash by antigravity", color = Muted, fontSize = 13.sp)
+                                    Text("YTM Desk Next ${version.orEmpty()}", color = Muted, fontSize = 13.sp)
                                     SettingsSwitch("检查更新时包含 Beta 测试版", options.includeBetaUpdates) { value ->
                                         update { it.copy(includeBetaUpdates = value) }
                                     }
