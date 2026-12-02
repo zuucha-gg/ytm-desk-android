@@ -26,8 +26,23 @@ private val japaneseDictionary by lazy { Tokenizer() }
 private val recentReadings = android.util.LruCache<List<LyricLine>, Map<Int, String>>(4)
 private val onlineRomajiCache = android.util.LruCache<String, String>(400)
 private val cjkScriptRegex = Regex("[\\p{IsHiragana}\\p{IsKatakana}\\p{IsHan}\\p{IsHangul}]")
+private val kanaScriptRegex = Regex("[\\p{IsHiragana}\\p{IsKatakana}]")
+private val hanScriptRegex = Regex("\\p{IsHan}")
+private val hangulScriptRegex = Regex("\\p{IsHangul}")
 private val latinRegex = Regex("[A-Za-z]")
+private val pinyinToneRegex = Regex("[āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜĀÁǍÀĒÉĚÈĪÍǏÌŌÓǑÒŪÚǓÙǕǗǙǛ]")
+private val inlineFuriganaRegex = Regex("[\\p{IsHan}]+[（(]([\\p{IsHiragana}\\p{IsKatakana}ー]+)[）)]")
 @Volatile private var googleRomajiRetryAfter = 0L
+
+private fun detectSongRomanizeLang(lines: List<LyricLine>): String = when {
+    lines.any { kanaScriptRegex.containsMatchIn(it.text) } -> "ja"
+    lines.any { hangulScriptRegex.containsMatchIn(it.text) } -> "ko"
+    lines.any { hanScriptRegex.containsMatchIn(it.text) } -> "zh-CN"
+    else -> "auto"
+}
+
+private fun normalizeJapaneseFurigana(text: String): String =
+    inlineFuriganaRegex.replace(text) { it.groupValues[1] }
 
 private val romanizeHttp by lazy {
     OkHttpClient.Builder()
@@ -45,6 +60,7 @@ internal suspend fun romanize(lines: List<LyricLine>): Map<Int, String> {
 
 internal suspend fun romanizeWithOnlineFallback(lines: List<LyricLine>): Map<Int, String> {
     val merged = generateReadings(lines).toMutableMap()
+    val songLang = detectSongRomanizeLang(lines)
     val missing = lines.withIndex().filter { (index, line) ->
         line.romanization.isNullOrBlank() &&
             index !in merged &&
@@ -60,11 +76,13 @@ internal suspend fun romanizeWithOnlineFallback(lines: List<LyricLine>): Map<Int
             val fetched = coroutineScope {
                 batch.map { text ->
                     async {
-                        onlineRomajiCache.get(text)?.let { return@async text to it }
-                        val rom = runCatching { fetchGoogleRomanization(text) }
+                        val cacheKey = "$songLang:$text"
+                        onlineRomajiCache.get(cacheKey)?.let { return@async text to it }
+                        val prepared = if (songLang == "ja") normalizeJapaneseFurigana(text) else text
+                        val rom = runCatching { fetchGoogleRomanization(prepared, songLang) }
                             .onFailure { if (it is CancellationException) throw it }
                             .getOrNull()
-                        if (!rom.isNullOrBlank()) onlineRomajiCache.put(text, rom)
+                        if (!rom.isNullOrBlank()) onlineRomajiCache.put(cacheKey, rom)
                         text to rom
                     }
                 }.awaitAll()
@@ -79,11 +97,11 @@ internal suspend fun romanizeWithOnlineFallback(lines: List<LyricLine>): Map<Int
     return merged
 }
 
-private suspend fun fetchGoogleRomanization(text: String): String? {
+private suspend fun fetchGoogleRomanization(text: String, sourceLang: String = "auto"): String? {
     if (SystemClock.elapsedRealtime() < googleRomajiRetryAfter) return null
     val url = "https://translate.googleapis.com/translate_a/single".toHttpUrl().newBuilder()
         .addQueryParameter("client", "gtx")
-        .addQueryParameter("sl", "auto")
+        .addQueryParameter("sl", sourceLang)
         .addQueryParameter("tl", "en")
         .addQueryParameter("dt", "rm")
         .addQueryParameter("q", text)
@@ -95,21 +113,22 @@ private suspend fun fetchGoogleRomanization(text: String): String? {
         }
         if (!reply.isSuccessful) return@use null
         val raw = checkNotNull(reply.body).byteStream().readLimited(80_000).toString(Charsets.UTF_8)
-        parseGoogleRomanization(raw, text)
+        parseGoogleRomanization(raw, text, sourceLang)
     }
 }
 
-internal fun parseGoogleRomanization(raw: String, sourceText: String): String? {
+internal fun parseGoogleRomanization(raw: String, sourceText: String, sourceLang: String = "auto"): String? {
     val root = runCatching { Json.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: return null
     val sentences = root.firstOrNull() as? JsonArray ?: return null
     val joined = sentences.mapNotNull { segment ->
         val arr = segment as? JsonArray ?: return@mapNotNull null
+        // arr[3] is strictly the source-text romanization; never fall back to arr[2] (target English).
         val rom = (arr.getOrNull(3) as? JsonPrimitive)?.contentOrNull
-            ?: (arr.getOrNull(2) as? JsonPrimitive)?.contentOrNull
         rom?.trim()?.takeIf { it.isNotEmpty() }
     }.joinToString(" ").trim()
     if (joined.isEmpty() || joined == sourceText) return null
     if (!latinRegex.containsMatchIn(joined) || cjkScriptRegex.containsMatchIn(joined)) return null
+    if ((sourceLang == "ja" || sourceLang == "ko") && pinyinToneRegex.containsMatchIn(joined)) return null
     return joined
 }
 
@@ -163,11 +182,12 @@ private suspend fun generateReadings(lines: List<LyricLine>): Map<Int, String> =
             currentCoroutineContext().ensureActive()
             if (!line.romanization.isNullOrBlank() || line.text.isBlank()) return@forEachIndexed
             if (hasKorean && !japanese && han.containsMatchIn(line.text)) return@forEachIndexed
-            val reading = if (japanese && han.containsMatchIn(line.text)) synchronized(japaneseDictionary) {
-                japaneseDictionary.tokenize(line.text).joinToString(" ") { token ->
+            val normalized = if (japanese) normalizeJapaneseFurigana(line.text) else line.text
+            val reading = if (japanese && han.containsMatchIn(normalized)) synchronized(japaneseDictionary) {
+                japaneseDictionary.tokenize(normalized).joinToString(" ") { token ->
                     token.reading.takeUnless { it.isNullOrBlank() || it == "*" } ?: token.surface
                 }
-            } else line.text
+            } else normalized
             val roman = converter.transliterate(toKatakana?.transliterate(reading) ?: reading).trim()
             if (roman != line.text && !kana.containsMatchIn(roman) && !han.containsMatchIn(roman) && !hangul.containsMatchIn(roman) && !cyrillic.containsMatchIn(roman)) put(index, roman)
         }

@@ -370,10 +370,12 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
     var query by rememberSaveable { mutableStateOf("") }
     var submittedQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var searchSection by rememberSaveable { mutableStateOf(SearchSection.All) }
+    var searchScope by rememberSaveable { mutableStateOf("online") }
     var exploreSection by rememberSaveable { mutableStateOf(ExploreSection.Discover) }
     fun resetSearch() {
         query = ""
         searchSection = SearchSection.All
+        searchScope = "online"
         if (submittedQuery != null) {
             submittedQuery = null
             vm.home()
@@ -404,6 +406,8 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
     }
     val collections by vm.catalogCollections.collectAsStateWithLifecycle()
     val homeFeed by vm.homeFeed.collectAsStateWithLifecycle()
+    val searchMeta by vm.searchMeta.collectAsStateWithLifecycle()
+    val localTracks by vm.localTracks.collectAsStateWithLifecycle()
     val rawHomeShelves = homeFeed?.shelves.orEmpty()
     val orderedHomeShelves = remember(rawHomeShelves, appOptions.homeSectionOrder) {
         val customOrder = appOptions.homeSectionOrder.split('\n').filter { it.isNotBlank() }
@@ -930,21 +934,77 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                 if (state.ready && (!devices.busy || devices.selectingTrack)) vm.playRelated(track)
             }, open = openCollection, modifier = Modifier.weight(1f), compact = compactLandscape)
         } else {
-            if (onHome) HomeSearchBar(query, edit = { query = it.take(160) }, clear = ::resetSearch, suggest = vm::searchSuggestions, autoFocusNonce = searchFocusNonce, compact = compactLandscape, submit = { term ->
-                query = term
-                submittedQuery = term
-                searchSection = SearchSection.All
-                vm.search(term, searchSection)
-            })
+            if (onHome) HomeSearchBar(
+                query,
+                edit = { query = it.take(160) },
+                clear = ::resetSearch,
+                suggest = vm::searchSuggestions,
+                suggestRich = vm::searchSuggestionsRich,
+                onPickTrack = { track ->
+                    if (state.ready && (!devices.busy || devices.selectingTrack)) vm.playRelated(track)
+                },
+                onPickCollection = openCollection,
+                autoFocusNonce = searchFocusNonce,
+                compact = compactLandscape,
+                history = appOptions.searchHistory,
+                onRemoveHistory = vm::removeSearchHistory,
+                onClearHistory = vm::clearSearchHistory,
+                submit = { term ->
+                    query = term
+                    submittedQuery = term
+                    searchSection = SearchSection.All
+                    if (searchScope == "online") vm.search(term, searchSection)
+                    else vm.recordSearchHistory(term)
+                },
+            )
             if (onHome) submittedQuery?.let { term ->
-                CatalogFilters(SearchSection.entries, searchSection, SearchSection::title, compact = compactLandscape) { selected ->
-                    if (selected != searchSection) {
-                        searchSection = selected
-                        vm.search(term, selected)
+                LazyRow(
+                    Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = if (compactLandscape) 12.dp else 16.dp, vertical = if (compactLandscape) 2.dp else 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (compactLandscape) 6.dp else 8.dp),
+                ) {
+                    val scopeChipMod = if (compactLandscape) Modifier.height(28.dp) else Modifier.height(32.dp)
+                    val scopeChipFs = if (compactLandscape) 11.sp else 12.sp
+                    item("scope-online") {
+                        FilterChip(
+                            selected = searchScope == "online",
+                            onClick = {
+                                if (searchScope != "online") {
+                                    searchScope = "online"
+                                    vm.search(term, searchSection)
+                                }
+                            },
+                            modifier = scopeChipMod,
+                            label = { Text("YouTube Music", maxLines = 1, fontSize = scopeChipFs) },
+                        )
+                    }
+                    item("scope-offline") {
+                        FilterChip(
+                            selected = searchScope == "offline",
+                            onClick = { searchScope = "offline" },
+                            modifier = scopeChipMod,
+                            label = { Text("离线与本地", maxLines = 1, fontSize = scopeChipFs) },
+                        )
+                    }
+                    item("scope-recent") {
+                        FilterChip(
+                            selected = searchScope == "recent",
+                            onClick = { searchScope = "recent" },
+                            modifier = scopeChipMod,
+                            label = { Text("最近播放", maxLines = 1, fontSize = scopeChipFs) },
+                        )
+                    }
+                }
+                if (searchScope == "online") {
+                    CatalogFilters(SearchSection.entries, searchSection, SearchSection::title, compact = compactLandscape) { selected ->
+                        if (selected != searchSection) {
+                            searchSection = selected
+                            vm.search(term, selected)
+                        }
                     }
                 }
             }
-            if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp), color = Accent)
+            if (state.loading && (submittedQuery == null || searchScope == "online")) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp), color = Accent)
             state.error?.let { error ->
                 if (onHome && error.startsWith("内容加载失败")) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -994,16 +1054,39 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                 }
                 if (message != null) Text(message, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Muted)
             }
-            val tracks = when (tab) {
-                "队列" -> state.queue
-                "最近" -> if (downloads) state.downloads else state.recent
+            val localScopedSearchTracks = remember(submittedQuery, searchScope, state.downloads, localTracks, state.recent) {
+                val q = submittedQuery?.trim().orEmpty()
+                if (q.isBlank() || searchScope == "online") emptyList()
+                else {
+                    val source = if (searchScope == "offline") (state.downloads + localTracks).distinctBy { it.id } else state.recent
+                    source.filter { t ->
+                        t.title.contains(q, ignoreCase = true) ||
+                            t.artist.contains(q, ignoreCase = true)
+                    }
+                }
+            }
+            val tracks = when {
+                tab == "队列" -> state.queue
+                tab == "最近" -> if (downloads) state.downloads else state.recent
+                onHome && submittedQuery != null && searchScope != "online" -> localScopedSearchTracks
                 else -> if (state.loading || homeShelves.isNotEmpty()) emptyList() else state.tracks
             }
-            val visibleCollections = if (onHome && !state.loading && homeShelves.isEmpty()) collections else emptyList()
+            val visibleCollections = if (onHome && !state.loading && homeShelves.isEmpty() && (submittedQuery == null || searchScope == "online")) collections else emptyList()
             val queueListState = rememberLazyListState()
             val listScope = rememberCoroutineScope()
             val jumpOptions by vm.preferences.state.collectAsStateWithLifecycle()
-            key(tab, submittedQuery, searchSection) {
+            LaunchedEffect(queueListState, onHome, submittedQuery, searchScope, searchMeta.continuation, searchMeta.loadingMore) {
+                if (!onHome || submittedQuery == null || searchScope != "online" || searchMeta.continuation == null || searchMeta.loadingMore) return@LaunchedEffect
+                snapshotFlow {
+                    val info = queueListState.layoutInfo
+                    val total = info.totalItemsCount
+                    val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                    total > 0 && last >= total - 3
+                }.collect { nearEnd ->
+                    if (nearEnd) vm.loadMoreSearch()
+                }
+            }
+            key(tab, submittedQuery, searchSection, searchScope) {
                 Box(Modifier.weight(1f)) {
                 LazyColumn(
                     Modifier.fillMaxSize(),
@@ -1161,13 +1244,125 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                             if (state.ready && (!devices.busy || devices.selectingTrack)) vm.playRelated(track)
                         }, open = openCollection, cardWidthDp = homeCardWidth, compact = compactLandscape)
                     }
+                    if (onHome && submittedQuery != null && searchScope == "online" && !state.loading) {
+                        searchMeta.didYouMean?.let { dym ->
+                            item("search-did-you-mean") {
+                                Surface(
+                                    onClick = {
+                                        query = dym
+                                        submittedQuery = dym
+                                        vm.search(dym, searchSection)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 12.dp, vertical = if (compactLandscape) 6.dp else 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text("你是不是要找：", color = Muted, fontSize = if (compactLandscape) 12.sp else 13.sp)
+                                        RawText(dym, color = Accent, fontWeight = FontWeight.SemiBold, fontSize = if (compactLandscape) 12.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                        searchMeta.topResult?.let { top ->
+                            item("search-top-result") {
+                                val isArtist = top.collection?.isArtist == true
+                                val artSize = if (compactLandscape) 54.dp else 68.dp
+                                Surface(
+                                    onClick = {
+                                        top.track?.let { t ->
+                                            if (state.ready && (!devices.busy || devices.selectingTrack)) vm.playRelated(t)
+                                        } ?: top.collection?.let(openCollection)
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f),
+                                    modifier = Modifier.fillMaxWidth().border(1.dp, Accent.copy(alpha = 0.28f), RoundedCornerShape(16.dp)),
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(if (compactLandscape) 10.dp else 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Box(
+                                            Modifier.size(artSize)
+                                                .clip(if (isArtist) CircleShape else RoundedCornerShape(10.dp))
+                                                .background(MaterialTheme.colorScheme.surface),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (top.artwork.isNotBlank()) {
+                                                coil3.compose.AsyncImage(
+                                                    model = top.artwork,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentScale = ContentScale.Crop,
+                                                )
+                                            } else {
+                                                PlayerIcon(Glyph.Cover, null, Muted, 24)
+                                            }
+                                        }
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = Accent.copy(alpha = 0.18f),
+                                            ) {
+                                                Text(
+                                                    "最佳结果",
+                                                    fontSize = 10.sp,
+                                                    color = Accent,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                            RawText(
+                                                top.title,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = if (compactLandscape) 15.sp else 17.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (top.subtitle.isNotBlank()) {
+                                                RawText(
+                                                    top.subtitle,
+                                                    color = Muted,
+                                                    fontSize = if (compactLandscape) 12.sp else 13.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        FilledTonalButton(
+                                            onClick = {
+                                                top.track?.let { t ->
+                                                    if (state.ready && (!devices.busy || devices.selectingTrack)) vm.playRelated(t)
+                                                } ?: top.collection?.let(openCollection)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(34.dp),
+                                        ) { Text(if (top.track != null) "播放" else "打开", fontSize = 12.sp) }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (visibleCollections.isNotEmpty()) item("collection-shelf") {
                         CollectionShelf(visibleCollections, if (submittedQuery == null) "专辑与歌单" else "匹配的内容", openCollection, cardWidthDp = homeCardWidth, compact = compactLandscape)
                     }
                     if (onHome && tracks.isNotEmpty()) item("songs-heading") {
-                        BrowseSectionTitle(if (submittedQuery == null) "推荐歌曲" else "匹配的歌曲", compact = compactLandscape)
+                        BrowseSectionTitle(
+                            when {
+                                submittedQuery == null -> "推荐歌曲"
+                                searchScope == "offline" -> "离线与本地匹配"
+                                searchScope == "recent" -> "最近播放匹配"
+                                else -> "匹配的歌曲"
+                            },
+                            compact = compactLandscape,
+                        )
                     }
-                    if (tracks.isEmpty() && !state.loading && homeShelves.isEmpty() && visibleCollections.isEmpty() && (!onHome || state.error == null)) item {
+                    if (tracks.isEmpty() && !state.loading && homeShelves.isEmpty() && visibleCollections.isEmpty() && searchMeta.topResult == null && (!onHome || state.error == null || searchScope != "online")) item {
                         Column(Modifier.padding(16.dp)) {
                             Text(when {
                                 tab == "队列" -> "还没有待播放的歌曲"
@@ -1203,6 +1398,13 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                             state.ready && (!devices.busy || devices.selectingTrack),
                             queueIndex = idx.takeIf { tab == "队列" }) {
                             if (tab == "队列") vm.jumpToQueueTrack(track) else vm.playRelated(track)
+                        }
+                    }
+                    if (onHome && submittedQuery != null && searchScope == "online" && searchMeta.continuation != null) item("search-continuation") {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                            TextButton(onClick = vm::loadMoreSearch, enabled = !searchMeta.loadingMore) {
+                                Text(if (searchMeta.loadingMore) "正在加载更多…" else "加载更多结果")
+                            }
                         }
                     }
                     if (onHome && submittedQuery == null && homeFeed?.continuation != null) item("home-continuation") {
@@ -1309,7 +1511,7 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
             onDismissRequest = { if (!autoUpdateInstalling) availableUpdate = null },
             title = {
                 RawText(
-                    strings("发现新版本") + " ${info.versionTag}" + if (info.isPrerelease) " (Beta)" else "",
+                    strings("发现新版本") + " ${info.versionTag}" + if (info.isPrerelease) " (Preview)" else "",
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
                 )
@@ -2272,7 +2474,7 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                                 SettingsGroup("版本与更新") {
                                     val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
                                     Text("YTM Desk Next ${version.orEmpty()}", color = Muted, fontSize = 13.sp)
-                                    SettingsSwitch("检查更新时包含 Beta 测试版", options.includeBetaUpdates) { value ->
+                                    SettingsSwitch("检查预览版更新 (Preview / Beta)", options.includeBetaUpdates) { value ->
                                         update { it.copy(includeBetaUpdates = value) }
                                     }
                                     Button(
@@ -2294,7 +2496,7 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                                     foundUpdate?.let { info ->
                                         AlertDialog(
                                             onDismissRequest = { if (!updateInstalling) foundUpdate = null },
-                                            title = { Text("发现新版本 ${info.versionTag}" + if (info.isPrerelease) " (Beta)" else "") },
+                                            title = { Text("发现新版本 ${info.versionTag}" + if (info.isPrerelease) " (Preview)" else "") },
                                             text = {
                                                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     RawText(info.changelog.ifBlank { "包含新功能与问题修复。" }, fontSize = 13.sp)
@@ -2650,10 +2852,12 @@ private fun NowPlaying(state: DeskState, vm: DeskViewModel, theme: DeskTheme, mo
     LazyColumn(
         modifier,
         contentPadding = PaddingValues(
-            horizontal = if (compact || isImmersive) 8.dp else 24.dp,
-            vertical = if (compact) 4.dp else 12.dp,
+            start = if (compact || isImmersive) 8.dp else 24.dp,
+            end = if (compact || isImmersive) 8.dp else 24.dp,
+            top = if (compact) 2.dp else 12.dp,
+            bottom = if (compact) 14.dp else 16.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else if (isExpressive) 14.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else if (isExpressive) 14.dp else 12.dp),
     ) {
         if (options.showClock && clockText.isNotEmpty() && !compact) item {
             RawText(clockText, fontSize = 13.sp, color = Muted, modifier = Modifier.padding(horizontal = 4.dp))
@@ -2801,16 +3005,16 @@ private fun NowPlaying(state: DeskState, vm: DeskViewModel, theme: DeskTheme, mo
             val controlShape = RoundedCornerShape(controlRadius.dp)
             Column(Modifier.fillMaxWidth().clip(controlShape).background(if (isImmersive) colors.surface.copy(alpha = .76f) else colors.surface)
                 .border(1.dp, if (isExpressive) colors.primary.copy(alpha = .28f) else colors.outlineVariant, controlShape)
-                .padding(horizontal = if (compact) 12.dp else 15.dp, vertical = if (compact) 6.dp else if (isExpressive) 12.dp else 9.dp)) {
+                .padding(horizontal = if (compact) 10.dp else 15.dp, vertical = if (compact) 4.dp else if (isExpressive) 12.dp else 9.dp)) {
                 DeskSlider(value = seek ?: state.position.toFloat(), onValueChange = { seek = it },
                     onValueChangeFinished = { seek?.let { vm.seek(it.toLong()) }; seek = null },
                     valueRange = 0f..state.duration.coerceAtLeast(1).toFloat(),
                     enabled = state.duration > 0 && !devices.busy,
                     wavy = options.wavyProgressBar,
                     activeMoving = state.playing)
-                Row(Modifier.fillMaxWidth().padding(bottom = if (compact) 2.dp else 9.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(time(seek?.toLong() ?: state.position), color = Muted, fontSize = if (compact) 11.sp else 12.sp)
-                    Text(time(state.duration), color = Muted, fontSize = if (compact) 11.sp else 12.sp)
+                Row(Modifier.fillMaxWidth().padding(bottom = if (compact) 0.dp else 9.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(time(seek?.toLong() ?: state.position), color = Muted, fontSize = if (compact) 10.sp else 12.sp)
+                    Text(time(state.duration), color = Muted, fontSize = if (compact) 10.sp else 12.sp)
                 }
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     TransportControls(state, devices, vm, compact = compact)

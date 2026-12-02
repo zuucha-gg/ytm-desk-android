@@ -16,6 +16,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.BasicTextField
@@ -50,13 +51,27 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import app.ytmdesk.android.catalog.MusicCollection
 import app.ytmdesk.android.catalog.CatalogShelf
+import app.ytmdesk.android.catalog.RichSearchSuggestion
 import app.ytmdesk.android.catalog.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 @Composable
-internal fun HomeSearchBar(query: String, edit: (String) -> Unit, clear: () -> Unit,
-    suggest: suspend (String) -> List<String>, submit: (String) -> Unit, autoFocusNonce: Int = 0, compact: Boolean = false) {
+internal fun HomeSearchBar(
+    query: String,
+    edit: (String) -> Unit,
+    clear: () -> Unit,
+    suggest: suspend (String) -> List<String>,
+    submit: (String) -> Unit,
+    autoFocusNonce: Int = 0,
+    compact: Boolean = false,
+    history: List<String> = emptyList(),
+    onRemoveHistory: (String) -> Unit = {},
+    onClearHistory: () -> Unit = {},
+    suggestRich: (suspend (String) -> Pair<List<String>, List<RichSearchSuggestion>>)? = null,
+    onPickTrack: (Track) -> Unit = {},
+    onPickCollection: (MusicCollection) -> Unit = {},
+) {
     val keyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
     val focus = LocalFocusManager.current
@@ -65,6 +80,7 @@ internal fun HomeSearchBar(query: String, edit: (String) -> Unit, clear: () -> U
     val shape = RoundedCornerShape(if (compact) 19.dp else 24.dp)
     var focused by remember { mutableStateOf(false) }
     var suggestions by remember { mutableStateOf(emptyList<String>()) }
+    var richEntities by remember { mutableStateOf(emptyList<RichSearchSuggestion>()) }
     var voiceUnavailable by remember { mutableStateOf(false) }
     var hummingUnavailable by remember { mutableStateOf(false) }
     LaunchedEffect(autoFocusNonce) {
@@ -77,11 +93,23 @@ internal fun HomeSearchBar(query: String, edit: (String) -> Unit, clear: () -> U
     val prefix = query.trim()
     LaunchedEffect(prefix, focused) {
         suggestions = emptyList()
+        richEntities = emptyList()
         if (focused && prefix.isNotEmpty()) {
-            delay(300)
-            suggestions = try { suggest(prefix) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { emptyList() }
+            delay(280)
+            try {
+                if (suggestRich != null) {
+                    val (phrases, entities) = suggestRich(prefix)
+                    suggestions = phrases
+                    richEntities = entities
+                } else {
+                    suggestions = suggest(prefix)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                suggestions = emptyList()
+                richEntities = emptyList()
+            }
         }
     }
     fun runSearch(value: String = query) {
@@ -208,13 +236,170 @@ internal fun HomeSearchBar(query: String, edit: (String) -> Unit, clear: () -> U
             if (hummingUnavailable) Text(LocalDeskStrings.current("此设备的 Google App 未提供哼唱识曲。"), color = colors.onSurfaceVariant)
         }
       }
-      if (focused && suggestions.isNotEmpty()) {
+      val matchedHistory = remember(prefix, history) {
+          if (prefix.isEmpty()) history.take(if (compact) 10 else 8)
+          else history.filter { it.contains(prefix, ignoreCase = true) }.take(if (compact) 2 else 3)
+      }
+      val filteredSuggestions = remember(suggestions, matchedHistory) {
+          val histSet = matchedHistory.map { it.lowercase() }.toSet()
+          suggestions.filterNot { it.lowercase() in histSet }.take(if (compact) 3 else 5)
+      }
+      val visibleEntities = remember(richEntities, compact) {
+          richEntities.take(if (compact) 2 else 3)
+      }
+      if (focused && (matchedHistory.isNotEmpty() || filteredSuggestions.isNotEmpty() || (prefix.isNotEmpty() && visibleEntities.isNotEmpty()))) {
           Column(Modifier.fillMaxWidth().padding(top = 4.dp).clip(shape).background(colors.surface)) {
-              suggestions.take(if (compact) 3 else 5).forEach { suggestion ->
-                  Row(Modifier.fillMaxWidth().clickable { runSearch(suggestion) }.padding(horizontal = 14.dp, vertical = if (compact) 6.dp else 9.dp),
-                      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                      PlayerIcon(Glyph.Search, null, colors.onSurfaceVariant, 16)
-                      RawText(suggestion, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = if (compact) 13.sp else 14.sp)
+              if (prefix.isEmpty() && matchedHistory.isNotEmpty()) {
+                  Row(
+                      Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = if (compact) 4.dp else 6.dp, bottom = 2.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                      Text(
+                          LocalDeskStrings.current("搜索历史"),
+                          fontSize = 11.sp,
+                          color = colors.onSurfaceVariant,
+                          modifier = Modifier.weight(1f),
+                      )
+                      TextButton(
+                          onClick = onClearHistory,
+                          modifier = Modifier.height(26.dp),
+                          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                      ) { Text(LocalDeskStrings.current("清空"), fontSize = 11.sp) }
+                  }
+                  if (compact) {
+                      LazyRow(
+                          Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 6.dp),
+                          horizontalArrangement = Arrangement.spacedBy(6.dp),
+                          verticalAlignment = Alignment.CenterVertically,
+                      ) {
+                          items(matchedHistory, key = { "sh:$it" }) { item ->
+                              Surface(
+                                  shape = RoundedCornerShape(14.dp),
+                                  color = colors.surfaceVariant.copy(alpha = 0.7f),
+                              ) {
+                                  Row(
+                                      Modifier.clickable { runSearch(item) }.padding(start = 9.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                      verticalAlignment = Alignment.CenterVertically,
+                                      horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                  ) {
+                                      PlayerIcon(Glyph.History, null, colors.onSurfaceVariant, 13)
+                                      RawText(item, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                                      Box(
+                                          Modifier.size(20.dp).clip(RoundedCornerShape(10.dp)).clickable { onRemoveHistory(item) },
+                                          contentAlignment = Alignment.Center,
+                                      ) {
+                                          PlayerIcon(Glyph.Close, "删除", colors.onSurfaceVariant, 12)
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  } else {
+                      matchedHistory.forEach { item ->
+                          Row(
+                              Modifier.fillMaxWidth().clickable { runSearch(item) }.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                              verticalAlignment = Alignment.CenterVertically,
+                              horizontalArrangement = Arrangement.spacedBy(10.dp),
+                          ) {
+                              PlayerIcon(Glyph.History, null, colors.onSurfaceVariant, 16)
+                              RawText(item, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                              Box(
+                                  Modifier.size(28.dp).clip(RoundedCornerShape(14.dp)).clickable { onRemoveHistory(item) },
+                                  contentAlignment = Alignment.Center,
+                              ) {
+                                  PlayerIcon(Glyph.Close, "删除", colors.onSurfaceVariant, 14)
+                              }
+                          }
+                      }
+                  }
+              } else {
+                  visibleEntities.forEach { entity ->
+                      val isArtist = entity.collection?.isArtist == true
+                      Row(
+                          Modifier.fillMaxWidth().clickable {
+                              keyboard?.hide()
+                              focus.clearFocus()
+                              entity.track?.let(onPickTrack) ?: entity.collection?.let(onPickCollection)
+                          }.padding(horizontal = 12.dp, vertical = if (compact) 5.dp else 7.dp),
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(10.dp),
+                      ) {
+                          val artSize = if (compact) 32.dp else 38.dp
+                          val artShape = if (isArtist) CircleShape else RoundedCornerShape(6.dp)
+                          Box(
+                              Modifier.size(artSize).clip(artShape).background(colors.surfaceVariant),
+                              contentAlignment = Alignment.Center,
+                          ) {
+                              if (entity.artwork.isNotBlank()) {
+                                  AsyncImage(
+                                      model = entity.artwork,
+                                      contentDescription = null,
+                                      modifier = Modifier.fillMaxSize(),
+                                      contentScale = ContentScale.Crop,
+                                  )
+                              } else {
+                                  PlayerIcon(Glyph.Cover, null, colors.onSurfaceVariant, 16)
+                              }
+                          }
+                          Column(Modifier.weight(1f)) {
+                              RawText(
+                                  entity.title,
+                                  maxLines = 1,
+                                  overflow = TextOverflow.Ellipsis,
+                                  fontWeight = FontWeight.Medium,
+                                  fontSize = if (compact) 13.sp else 14.sp,
+                              )
+                              if (entity.subtitle.isNotBlank()) {
+                                  RawText(
+                                      entity.subtitle,
+                                      maxLines = 1,
+                                      overflow = TextOverflow.Ellipsis,
+                                      color = colors.onSurfaceVariant,
+                                      fontSize = if (compact) 11.sp else 12.sp,
+                                  )
+                              }
+                          }
+                          Surface(
+                              shape = RoundedCornerShape(10.dp),
+                              color = colors.secondaryContainer.copy(alpha = 0.7f),
+                          ) {
+                              Text(
+                                  LocalDeskStrings.current(entity.collection?.category ?: "歌曲"),
+                                  fontSize = 10.sp,
+                                  color = colors.onSecondaryContainer,
+                                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                              )
+                          }
+                      }
+                  }
+                  if (visibleEntities.isNotEmpty() && (matchedHistory.isNotEmpty() || filteredSuggestions.isNotEmpty())) {
+                      HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.25f))
+                  }
+                  matchedHistory.forEach { item ->
+                      Row(
+                          Modifier.fillMaxWidth().clickable { runSearch(item) }.padding(start = 14.dp, end = 6.dp, top = if (compact) 5.dp else 8.dp, bottom = if (compact) 5.dp else 8.dp),
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(10.dp),
+                      ) {
+                          PlayerIcon(Glyph.History, null, colors.onSurfaceVariant, 16)
+                          RawText(item, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = if (compact) 13.sp else 14.sp)
+                          Box(
+                              Modifier.size(26.dp).clip(RoundedCornerShape(13.dp)).clickable { onRemoveHistory(item) },
+                              contentAlignment = Alignment.Center,
+                          ) {
+                              PlayerIcon(Glyph.Close, "删除", colors.onSurfaceVariant, 13)
+                          }
+                      }
+                  }
+                  filteredSuggestions.forEach { suggestion ->
+                      Row(
+                          Modifier.fillMaxWidth().clickable { runSearch(suggestion) }.padding(horizontal = 14.dp, vertical = if (compact) 6.dp else 9.dp),
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(12.dp),
+                      ) {
+                          PlayerIcon(Glyph.Search, null, colors.onSurfaceVariant, 16)
+                          RawText(suggestion, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = if (compact) 13.sp else 14.sp)
+                      }
                   }
               }
           }

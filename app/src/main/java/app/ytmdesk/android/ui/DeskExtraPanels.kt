@@ -524,6 +524,10 @@ internal fun FloatingWindowsSettingsGroup(
                 Text(strings(if (options.overlayLocked) "已锁定穿透（取消后可拖动）" else "可拖动位置（点击可锁定）"), Modifier.weight(1f), fontSize = 13.sp)
                 Switch(options.overlayLocked, onCheckedChange = { locked -> update { it.copy(overlayLocked = locked) } })
             }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(strings("应用在前台时自动隐藏悬浮歌词（避免与剧场/播放页重叠）"), Modifier.weight(1f), fontSize = 13.sp)
+                Switch(options.overlayAutoHideInApp, onCheckedChange = { hide -> update { it.copy(overlayAutoHideInApp = hide) } })
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onResetOverlay) { Text(strings("找回悬浮歌词窗口")) }
             }

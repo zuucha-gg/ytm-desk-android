@@ -72,6 +72,7 @@ class DeskApplication : Application(), SingletonImageLoader.Factory {
     internal val localMusic by lazy { app.ytmdesk.android.playback.LocalMusicLibrary(this, preferences) }
     internal val scheduledPlayback by lazy { app.ytmdesk.android.playback.ScheduledPlayback(this) }
     internal val floatingState = kotlinx.coroutines.flow.MutableStateFlow(app.ytmdesk.android.ui.FloatingSnapshot())
+    internal val appForeground = kotlinx.coroutines.flow.MutableStateFlow(false)
     internal val spectrumBands = kotlinx.coroutines.flow.MutableStateFlow(FloatArray(24))
     internal val spectrumListeners = java.util.concurrent.atomic.AtomicInteger(0)
     internal val remotePlaybackState = kotlinx.coroutines.flow.MutableStateFlow<app.ytmdesk.android.playback.RemotePlaybackSnapshot?>(null)

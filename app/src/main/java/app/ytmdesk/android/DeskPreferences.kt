@@ -35,6 +35,7 @@ internal data class DeskOptions(
     // System floating lyrics overlay (Android WindowManager)
     val overlayEnabled: Boolean = false,
     val overlayLocked: Boolean = false,
+    val overlayAutoHideInApp: Boolean = true,
     val overlayFontSize: Int = 22,
     val overlayOpacity: Int = 92,
     val overlayBgOpacity: Int = 52,
@@ -100,6 +101,7 @@ internal data class DeskOptions(
     val wifiOnlyDownloads: Boolean = false,
     val autoDownloadLiked: Boolean = false,
     val pinnedShortcuts: List<String> = emptyList(),
+    val searchHistory: List<String> = emptyList(),
     val homeSectionOrder: String = "quick,shortcuts,home,recent,charts",
     val homeCardSize: String = "medium",
     val includeBetaUpdates: Boolean = false,
@@ -143,6 +145,7 @@ internal class DeskPreferences(context: Context) {
         jumpToPlaying = prefs.getBoolean("jumpToPlaying", true),
         overlayEnabled = prefs.getBoolean("overlayEnabled", false),
         overlayLocked = prefs.getBoolean("overlayLocked", false),
+        overlayAutoHideInApp = prefs.getBoolean("overlayAutoHideInApp", true),
         overlayFontSize = prefs.getInt("overlayFontSize", 22).coerceIn(14, 48),
         overlayOpacity = prefs.getInt("overlayOpacity", 92).coerceIn(30, 100),
         overlayBgOpacity = prefs.getInt("overlayBgOpacity", 52).coerceIn(0, 95),
@@ -200,6 +203,7 @@ internal class DeskPreferences(context: Context) {
         wifiOnlyDownloads = prefs.getBoolean("wifiOnlyDownloads", false),
         autoDownloadLiked = prefs.getBoolean("autoDownloadLiked", false),
         pinnedShortcuts = prefs.getString("pinnedShortcuts", "").orEmpty().split('\n').filter { it.isNotBlank() },
+        searchHistory = prefs.getString("searchHistory", "").orEmpty().split('\n').filter { it.isNotBlank() }.take(20),
         homeSectionOrder = prefs.getString("homeSectionOrder", "quick,shortcuts,home,recent,charts").orEmpty().ifBlank { "quick,shortcuts,home,recent,charts" },
         homeCardSize = prefs.getString("homeCardSize", "medium")?.takeIf { it in setOf("small", "medium", "large") } ?: "medium",
         includeBetaUpdates = prefs.getBoolean("includeBetaUpdates", false),
@@ -290,6 +294,7 @@ internal class DeskPreferences(context: Context) {
             .putBoolean("jumpToPlaying", options.jumpToPlaying)
             .putBoolean("overlayEnabled", options.overlayEnabled)
             .putBoolean("overlayLocked", options.overlayLocked)
+            .putBoolean("overlayAutoHideInApp", options.overlayAutoHideInApp)
             .putInt("overlayFontSize", options.overlayFontSize)
             .putInt("overlayOpacity", options.overlayOpacity)
             .putInt("overlayBgOpacity", options.overlayBgOpacity)
@@ -346,6 +351,7 @@ internal class DeskPreferences(context: Context) {
             .putBoolean("wifiOnlyDownloads", options.wifiOnlyDownloads)
             .putBoolean("autoDownloadLiked", options.autoDownloadLiked)
             .putString("pinnedShortcuts", options.pinnedShortcuts.joinToString("\n"))
+            .putString("searchHistory", options.searchHistory.take(20).joinToString("\n"))
             .putString("homeSectionOrder", options.homeSectionOrder)
             .putString("homeCardSize", options.homeCardSize)
             .putBoolean("includeBetaUpdates", options.includeBetaUpdates)

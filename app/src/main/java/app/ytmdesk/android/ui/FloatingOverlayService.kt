@@ -157,17 +157,19 @@ internal class FloatingOverlayService : Service() {
         imageLoader = ImageLoader(this)
 
         scope.launch {
-            desk.preferences.state.collectLatest { opts ->
-                if (!Settings.canDrawOverlays(this@FloatingOverlayService) || (!opts.overlayEnabled && !opts.nowWidgetEnabled)) {
-                    removeLyricsView()
-                    removeWidgetView()
-                    stopSelf()
-                    return@collectLatest
+            kotlinx.coroutines.flow.combine(desk.preferences.state, desk.appForeground) { opts, fg -> opts to fg }
+                .collectLatest { (opts, fg) ->
+                    if (!Settings.canDrawOverlays(this@FloatingOverlayService) || (!opts.overlayEnabled && !opts.nowWidgetEnabled)) {
+                        removeLyricsView()
+                        removeWidgetView()
+                        stopSelf()
+                        return@collectLatest
+                    }
+                    val showLyrics = opts.overlayEnabled && !(opts.overlayAutoHideInApp && fg)
+                    if (showLyrics) ensureLyricsView(opts) else removeLyricsView()
+                    if (opts.nowWidgetEnabled) ensureWidgetView(opts) else removeWidgetView()
+                    updateOverlays(opts, desk.floatingState.value)
                 }
-                if (opts.overlayEnabled) ensureLyricsView(opts) else removeLyricsView()
-                if (opts.nowWidgetEnabled) ensureWidgetView(opts) else removeWidgetView()
-                updateOverlays(opts, desk.floatingState.value)
-            }
         }
         scope.launch {
             desk.floatingState.collect { snap ->
@@ -178,12 +180,13 @@ internal class FloatingOverlayService : Service() {
             while (isActive) {
                 val snap = desk.floatingState.value
                 val opts = desk.preferences.state.value
-                if ((opts.overlayEnabled || opts.nowWidgetEnabled) && (snap.playing || snap.lyrics != null)) {
+                val showLyrics = opts.overlayEnabled && !(opts.overlayAutoHideInApp && desk.appForeground.value)
+                if ((showLyrics || opts.nowWidgetEnabled) && (snap.playing || snap.lyrics != null)) {
                     updateOverlays(opts, snap)
                 }
                 delay(when {
-                    snap.playing && opts.overlayEnabled && activeLineHasSweep -> if (opts.performanceMode) 33L else 16L
-                    snap.playing && opts.overlayEnabled -> 120L
+                    snap.playing && showLyrics && activeLineHasSweep -> if (opts.performanceMode) 33L else 16L
+                    snap.playing && showLyrics -> 120L
                     snap.playing -> 250L
                     else -> 400L
                 })

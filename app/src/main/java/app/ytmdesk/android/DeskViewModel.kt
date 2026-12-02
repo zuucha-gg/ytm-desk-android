@@ -8,6 +8,7 @@ import androidx.media3.common.*
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.ytmdesk.android.catalog.Track
+import app.ytmdesk.android.catalog.OriginalTitleResolver
 import app.ytmdesk.android.catalog.AccountProfile
 import app.ytmdesk.android.catalog.CommentsPage
 import app.ytmdesk.android.catalog.CatalogPage
@@ -16,6 +17,7 @@ import app.ytmdesk.android.catalog.MusicCollection
 import app.ytmdesk.android.catalog.LibraryCategory
 import app.ytmdesk.android.catalog.ExploreSection
 import app.ytmdesk.android.catalog.SearchSection
+import app.ytmdesk.android.catalog.SearchTopResult
 import com.metrolist.innertubex.InnerTubeHttpException
 import app.ytmdesk.android.playback.PlaybackService
 import app.ytmdesk.android.playback.RemotePlaybackSnapshot
@@ -92,6 +94,13 @@ internal data class DesktopLyricsSyncState(
     val message: String = "",
 )
 
+internal data class SearchMeta(
+    val topResult: SearchTopResult? = null,
+    val didYouMean: String? = null,
+    val continuation: String? = null,
+    val loadingMore: Boolean = false,
+)
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class DeskViewModel(app: Application) : AndroidViewModel(app) {
     private val desk = app as DeskApplication
@@ -122,7 +131,12 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     internal val homeFeed = homeFeedMutable.asStateFlow()
     private val homeRecapsMutable = MutableStateFlow(emptyList<MusicCollection>())
     internal val homeRecaps = homeRecapsMutable.asStateFlow()
+    private val searchMetaMutable = MutableStateFlow(SearchMeta())
+    internal val searchMeta = searchMetaMutable.asStateFlow()
+    private var lastSearchQuery: String = ""
+    private var lastSearchSection: SearchSection = SearchSection.All
     internal suspend fun searchSuggestions(query: String) = gateway.searchSuggestions(query)
+    internal suspend fun searchSuggestionsRich(query: String) = gateway.searchSuggestionsRich(query)
     internal suspend fun explore(section: ExploreSection, token: String?) = gateway.explore(section, token)
     internal val librarySignedIn get() = gateway.signedIn
     internal val externalDownloadsAvailable get() = offline.supportsExternalStorage()
@@ -158,7 +172,15 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         }
         return page
     }
-    internal suspend fun collectionPage(item: MusicCollection, token: String?) = gateway.collection(item, token)
+    internal suspend fun collectionPage(item: MusicCollection, token: String?): CatalogPage {
+        val page = gateway.collection(item, token)
+        return page.copy(
+            tracks = page.tracks.map { OriginalTitleResolver.applyCached(desk, it) },
+            shelves = page.shelves.map { sh ->
+                sh.copy(tracks = sh.tracks.map { OriginalTitleResolver.applyCached(desk, it) })
+            },
+        )
+    }
 
     internal fun openArtistPage(artistName: String, videoId: String? = null, onResolved: (MusicCollection) -> Unit) {
         viewModelScope.launch {
@@ -512,6 +534,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun foreground(value: Boolean) {
+        desk.appForeground.value = value
         if (foregroundFlow.value == value) return
         foregroundFlow.value = value
         if (value) {
@@ -1125,6 +1148,23 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                     activeLyricService = first?.service, lyricsLoading = track != null, lyricsError = null) }
                 if (track != null) {
                     startLyrics(track)
+                    if (!state.value.remotePlayback) {
+                        viewModelScope.launch {
+                            val orig = OriginalTitleResolver.resolve(desk, track.id)
+                            if (!orig.isNullOrBlank()) {
+                                val formatted = OriginalTitleResolver.formatBilingualTitle(orig, track.title, track.artist)
+                                if (formatted != track.title) {
+                                    mutable.update { cur ->
+                                        cur.copy(
+                                            queue = cur.queue.map { q -> if (q.id == track.id) q.copy(title = formatted) else q },
+                                            tracks = cur.tracks.map { t -> if (t.id == track.id) t.copy(title = formatted) else t },
+                                            recent = cur.recent.map { r -> if (r.id == track.id) r.copy(title = formatted) else r },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (track.artist.isBlank() && !state.value.remotePlayback) {
                         viewModelScope.launch {
                             val fallbackArtist = gateway.songArtistFallback(track.id)
@@ -1169,7 +1209,10 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         val p = controller ?: return
         val queue = if (!refreshQueue && state.value.queue.size == p.mediaItemCount) state.value.queue else (0 until p.mediaItemCount).map { index ->
             val item = p.getMediaItemAt(index)
-            Track(item.mediaId, item.mediaMetadata.title?.toString().orEmpty(), item.mediaMetadata.artist?.toString().orEmpty(), item.mediaMetadata.artworkUri?.toString().orEmpty())
+            OriginalTitleResolver.applyCached(
+                desk,
+                Track(item.mediaId, item.mediaMetadata.title?.toString().orEmpty(), item.mediaMetadata.artist?.toString().orEmpty(), item.mediaMetadata.artworkUri?.toString().orEmpty()),
+            )
         }
         val next = queue.getOrNull(p.nextMediaItemIndex)?.takeIf { p.repeatMode != Player.REPEAT_MODE_ONE && it.id != queue.getOrNull(p.currentMediaItemIndex)?.id }
         val resolving = p.duration <= 0 && desk.resolvedAudio.value != p.currentMediaItem?.mediaId
@@ -1356,7 +1399,75 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun search(query: String) = search(query, SearchSection.All)
     internal fun search(query: String, section: SearchSection) {
-        if (query.isNotBlank()) load { gateway.searchPage(query.trim(), section) }
+        val clean = query.trim()
+        if (clean.isNotBlank()) {
+            lastSearchQuery = clean
+            lastSearchSection = section
+            searchMetaMutable.value = SearchMeta()
+            recordSearchHistory(clean)
+            load { gateway.searchPage(clean, section) }
+        }
+    }
+    internal fun loadMoreSearch() {
+        val meta = searchMetaMutable.value
+        val token = meta.continuation ?: return
+        if (meta.loadingMore || lastSearchQuery.isBlank()) return
+        searchMetaMutable.value = meta.copy(loadingMore = true)
+        viewModelScope.launch {
+            try {
+                val page = gateway.searchPage(lastSearchQuery, lastSearchSection, continuation = token)
+                val newTracks = filterBlockedTracks(page.tracks).map { OriginalTitleResolver.applyCached(desk, it) }
+                val existingTrackIds = mutable.value.tracks.map { it.id }.toSet()
+                val addedTracks = newTracks.filterNot { it.id in existingTrackIds }
+                if (addedTracks.isNotEmpty()) {
+                    mutable.update { cur -> cur.copy(tracks = cur.tracks + addedTracks) }
+                    viewModelScope.launch {
+                        val updates = mutableMapOf<String, String>()
+                        addedTracks.take(12).forEach { t ->
+                            val orig = OriginalTitleResolver.resolve(desk, t.id)
+                            if (!orig.isNullOrBlank()) {
+                                val fmt = OriginalTitleResolver.formatBilingualTitle(orig, t.title, t.artist)
+                                if (fmt != t.title) updates[t.id] = fmt
+                            }
+                        }
+                        if (updates.isNotEmpty()) {
+                            mutable.update { cur ->
+                                cur.copy(tracks = cur.tracks.map { t -> updates[t.id]?.let { t.copy(title = it) } ?: t })
+                            }
+                        }
+                    }
+                }
+                val existingColKeys = catalogCollectionsMutable.value.map { it.key }.toSet()
+                val addedCols = page.collections.filterNot { it.key in existingColKeys }
+                if (addedCols.isNotEmpty()) {
+                    catalogCollectionsMutable.value = catalogCollectionsMutable.value + addedCols
+                }
+                searchMetaMutable.value = searchMetaMutable.value.copy(
+                    continuation = page.continuation,
+                    loadingMore = false,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                searchMetaMutable.value = searchMetaMutable.value.copy(loadingMore = false)
+            }
+        }
+    }
+    internal fun recordSearchHistory(term: String) {
+        val clean = term.replace('\n', ' ').trim()
+        if (clean.isBlank()) return
+        preferences.update { opts ->
+            val next = (listOf(clean) + opts.searchHistory.filterNot { it.equals(clean, ignoreCase = true) }).take(20)
+            opts.copy(searchHistory = next)
+        }
+    }
+    internal fun removeSearchHistory(term: String) {
+        preferences.update { opts ->
+            opts.copy(searchHistory = opts.searchHistory.filterNot { it == term })
+        }
+    }
+    internal fun clearSearchHistory() {
+        preferences.update { opts -> opts.copy(searchHistory = emptyList()) }
     }
     private fun load(home: Boolean = false, block: suspend () -> CatalogPage) {
         request?.cancel()
@@ -1364,19 +1475,83 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             mutable.update { it.copy(loading = true, tracks = emptyList(), error = null) }
             catalogCollectionsMutable.value = emptyList()
             homeFeedMutable.value = null
+            if (home) searchMetaMutable.value = SearchMeta()
             try {
                 val page = block()
                 val filteredShelves = page.shelves.map { shelf ->
-                    shelf.copy(tracks = filterBlockedTracks(shelf.tracks))
+                    shelf.copy(tracks = filterBlockedTracks(shelf.tracks).map { OriginalTitleResolver.applyCached(desk, it) })
                 }
-                val filteredTracks = filterBlockedTracks(page.tracks)
+                val filteredTracks = filterBlockedTracks(page.tracks).map { OriginalTitleResolver.applyCached(desk, it) }
                 val filteredPage = page.copy(tracks = filteredTracks, shelves = filteredShelves)
                 if (home) {
                     homeFeedMutable.value = filteredPage
                     rememberHomeRecaps(filteredPage)
+                    val homeTracks = (filteredTracks + filteredShelves.flatMap { it.tracks }).distinctBy { it.id }.take(16)
+                    if (homeTracks.isNotEmpty()) {
+                        viewModelScope.launch {
+                            val updates = mutableMapOf<String, String>()
+                            homeTracks.forEach { t ->
+                                val orig = OriginalTitleResolver.resolve(desk, t.id)
+                                if (!orig.isNullOrBlank()) {
+                                    val fmt = OriginalTitleResolver.formatBilingualTitle(orig, t.title, t.artist)
+                                    if (fmt != t.title) updates[t.id] = fmt
+                                }
+                            }
+                            if (updates.isNotEmpty()) {
+                                homeFeedMutable.update { cur ->
+                                    cur?.copy(
+                                        tracks = cur.tracks.map { t -> updates[t.id]?.let { t.copy(title = it) } ?: t },
+                                        shelves = cur.shelves.map { s ->
+                                            s.copy(tracks = s.tracks.map { t -> updates[t.id]?.let { t.copy(title = it) } ?: t })
+                                        },
+                                    )
+                                }
+                                mutable.update { cur ->
+                                    cur.copy(tracks = cur.tracks.map { t -> updates[t.id]?.let { t.copy(title = it) } ?: t })
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val topWithTitle = page.topResult?.let { top ->
+                        val t = top.track?.let { OriginalTitleResolver.applyCached(desk, it) }
+                        if (t != null) top.copy(title = t.title, track = t) else top
+                    }
+                    searchMetaMutable.value = SearchMeta(
+                        topResult = topWithTitle,
+                        didYouMean = page.didYouMean,
+                        continuation = page.continuation,
+                        loadingMore = false,
+                    )
                 }
                 catalogCollectionsMutable.value = filteredPage.collections
                 mutable.update { it.copy(tracks = filteredTracks, loading = false) }
+                if (!home && (filteredTracks.isNotEmpty() || page.topResult?.track != null)) {
+                    viewModelScope.launch {
+                        val updates = mutableMapOf<String, String>()
+                        val targets = (listOfNotNull(page.topResult?.track) + filteredTracks).distinctBy { it.id }.take(12)
+                        targets.forEach { t ->
+                            val orig = OriginalTitleResolver.resolve(desk, t.id)
+                            if (!orig.isNullOrBlank()) {
+                                val fmt = OriginalTitleResolver.formatBilingualTitle(orig, t.title, t.artist)
+                                if (fmt != t.title) updates[t.id] = fmt
+                            }
+                        }
+                        if (updates.isNotEmpty()) {
+                            mutable.update { cur ->
+                                cur.copy(tracks = cur.tracks.map { t -> updates[t.id]?.let { t.copy(title = it) } ?: t })
+                            }
+                            searchMetaMutable.update { cur ->
+                                val top = cur.topResult
+                                val topId = top?.track?.id
+                                if (top != null && topId != null && updates[topId] != null) {
+                                    val newTitle = updates.getValue(topId)
+                                    cur.copy(topResult = top.copy(title = newTitle, track = top.track.copy(title = newTitle)))
+                                } else cur
+                            }
+                        }
+                    }
+                }
                 if (home) {
                     val extras = coroutineScope {
                         val mixes = async {

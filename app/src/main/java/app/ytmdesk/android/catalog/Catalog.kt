@@ -22,11 +22,27 @@ internal data class MusicCollection(val id: String, val title: String, val subti
     }
     val key get() = if (browseParams == null) id else "$id:$browseParams"
 }
+internal data class SearchTopResult(
+    val title: String,
+    val subtitle: String = "",
+    val artwork: String = "",
+    val track: Track? = null,
+    val collection: MusicCollection? = null,
+)
+internal data class RichSearchSuggestion(
+    val title: String,
+    val subtitle: String = "",
+    val artwork: String = "",
+    val track: Track? = null,
+    val collection: MusicCollection? = null,
+)
 internal data class CatalogShelf(val title: String, val tracks: List<Track>, val collections: List<MusicCollection>)
 internal data class CatalogPage(val tracks: List<Track>, val collections: List<MusicCollection>, val continuation: String?,
     val shelves: List<CatalogShelf> = emptyList(), val editable: Boolean = false,
     val playlistEntryIds: Map<String, String> = emptyMap(), val guestFallback: Boolean = false,
-    val homeFromExplore: Boolean = false) {
+    val homeFromExplore: Boolean = false,
+    val topResult: SearchTopResult? = null,
+    val didYouMean: String? = null) {
     fun recapPlaylists(): List<MusicCollection> = (
         shelves.filter { recapLabel.containsMatchIn(it.title) }.flatMap { it.collections } +
             collections.filter { recapLabel.containsMatchIn(it.title) || recapLabel.containsMatchIn(it.subtitle) }
@@ -73,11 +89,36 @@ object CatalogParser {
         val entryIds = linkedMapOf<String, String>()
         var editable = false
         var continuation: String? = null
+        var topResult: SearchTopResult? = null
+        var didYouMean: String? = null
         fun visit(node: JsonElement, inTrackShelf: Boolean = false) {
             when (node) {
                 is JsonArray -> node.forEach { visit(it, inTrackShelf) }
                 is JsonObject -> {
                     if (node["musicEditablePlaylistDetailHeaderRenderer"] is JsonObject) editable = true
+                    if (topResult == null && !albumTracksOnly) {
+                        val card = node["musicCardShelfRenderer"] as? JsonObject
+                        if (card != null) {
+                            val col = parseCollection(card)
+                            val trk = if (col == null) parseItem(card, false, "", "") else null
+                            if (trk != null) {
+                                val art = trk.artwork.ifBlank { galleryArtwork(card["thumbnail"]).orEmpty() }
+                                topResult = SearchTopResult(trk.title, trk.artist.ifBlank { "歌曲" }, art, track = trk)
+                            } else if (col != null) {
+                                val art = col.artwork.ifBlank { galleryArtwork(card["thumbnail"]).orEmpty() }
+                                topResult = SearchTopResult(col.title, col.subtitle.ifBlank { col.category }, art, collection = col)
+                            }
+                        }
+                    }
+                    if (didYouMean == null) {
+                        val dym = (node["didYouMeanRenderer"] as? JsonObject)
+                            ?: (node["showingResultsForRenderer"] as? JsonObject)
+                        if (dym != null) {
+                            val q = first(dym["correctedQueryEndpoint"], "query")
+                                ?: text(dym["correctedQuery"]).trim().takeIf { it.isNotBlank() }
+                            if (!q.isNullOrBlank()) didYouMean = q.trim()
+                        }
+                    }
                     for (name in itemRenderers) {
                         val item = node[name] as? JsonObject ?: continue
                         val collection = if (!albumTracksOnly) parseCollection(item) else null
@@ -118,11 +159,23 @@ object CatalogParser {
             }
         }
         visit(root)
-        return CatalogPage(result.values.toList(), collections.values.toList(), continuation, shelves, editable, entryIds)
+        return CatalogPage(
+            result.values.toList(),
+            collections.values.toList(),
+            continuation,
+            shelves,
+            editable,
+            entryIds,
+            topResult = topResult,
+            didYouMean = didYouMean,
+        )
     }
 
-    internal fun suggestions(json: String): List<String> {
+    internal fun suggestions(json: String): List<String> = richSuggestions(json).first
+
+    internal fun richSuggestions(json: String): Pair<List<String>, List<RichSearchSuggestion>> {
         val phrases = linkedSetOf<String>()
+        val entities = linkedMapOf<String, RichSearchSuggestion>()
         fun visit(node: JsonElement) {
             when (node) {
                 is JsonObject -> {
@@ -131,6 +184,16 @@ object CatalogParser {
                         val phrase = first(renderer["navigationEndpoint"], "query") ?: text(renderer["suggestion"])
                         phrase.trim().takeIf { it.isNotBlank() && it.length <= 160 }?.let(phrases::add)
                     }
+                    val item = node["musicResponsiveListItemRenderer"] as? JsonObject
+                    if (item != null && entities.size < 4) {
+                        val col = parseCollection(item)
+                        val trk = if (col == null) parseItem(item, false, "", "") else null
+                        if (trk != null) {
+                            entities.putIfAbsent("t:${trk.id}", RichSearchSuggestion(trk.title, trk.artist.ifBlank { "歌曲" }, trk.artwork, track = trk))
+                        } else if (col != null) {
+                            entities.putIfAbsent("c:${col.key}", RichSearchSuggestion(col.title, col.subtitle.ifBlank { col.category }, col.artwork, collection = col))
+                        }
+                    }
                     node.values.forEach(::visit)
                 }
                 is JsonArray -> node.forEach(::visit)
@@ -138,7 +201,7 @@ object CatalogParser {
             }
         }
         visit(Json.parseToJsonElement(json))
-        return phrases.take(8)
+        return phrases.take(8) to entities.values.take(4)
     }
 
     private val homeShelfRenderers = setOf("musicCarouselShelfRenderer", "musicImmersiveCarouselShelfRenderer",

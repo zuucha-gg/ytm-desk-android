@@ -12,7 +12,20 @@ internal fun cleanLyricArtist(value: String): String = Normalizer.normalize(valu
 
 internal fun lyricTitles(value: String): List<String> {
     val title = Normalizer.normalize(value, Normalizer.Form.NFKC).trim()
-    val cleaned = title.replace(Regex("(?i)\\s*[\\[(【]([^\\])】]*(?:official|music video|lyric|audio|\\bcover\\b|カバー|歌詞)[^\\])】]*)[\\])】]"), "").trim()
+    val stripNoise: (String) -> String = { s ->
+        s.replace(Regex("(?i)\\s*[\\[(【]([^\\])】]*(?:official|music video|lyric|audio|\\bcover\\b|カバー|歌詞)[^\\])】]*)[\\])】]"), "").trim()
+    }
+    if (title.startsWith("(")) {
+        val sep = title.indexOf(") - ")
+        if (sep > 1 && sep + 4 < title.length) {
+            val orig = title.substring(1, sep).trim()
+            val loc = title.substring(sep + 4).trim()
+            return listOf(orig, stripNoise(orig), loc, stripNoise(loc), title)
+                .filter(String::isNotBlank)
+                .distinct()
+        }
+    }
+    val cleaned = stripNoise(title)
     return listOf(title, cleaned, cleaned.substringBefore(" - ").trim()).filter(String::isNotBlank).distinct()
 }
 

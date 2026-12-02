@@ -574,9 +574,14 @@ class PlaybackService : MediaLibraryService() {
                 timeline.reschedule()
                 syncFloatingClock()
                 val cur = player.currentMediaItem
+                val curTitle = cur?.let {
+                    app.ytmdesk.android.catalog.OriginalTitleResolver.applyCachedTitle(
+                        this@PlaybackService, it.mediaId, it.mediaMetadata.title?.toString().orEmpty(), it.mediaMetadata.artist?.toString().orEmpty(),
+                    )
+                }.orEmpty()
                 app.ytmdesk.android.widget.DeskMediaWidgetProvider.updateAll(
                     this@PlaybackService,
-                    cur?.mediaMetadata?.title?.toString().orEmpty(),
+                    curTitle,
                     cur?.mediaMetadata?.artist?.toString().orEmpty(),
                     cur?.mediaMetadata?.artworkUri?.toString().orEmpty(),
                     isPlaying,
@@ -614,10 +619,13 @@ class PlaybackService : MediaLibraryService() {
                     val lyric = if (fs.trackId == cur.mediaId && fs.lyrics != null && fs.lyrics.synced && fs.lyrics.lines.isNotEmpty()) {
                         fs.lyrics.lines.lastOrNull { it.start <= pos + fs.offsetMs }?.text?.trim().orEmpty()
                     } else ""
+                    val dispTitle = app.ytmdesk.android.catalog.OriginalTitleResolver.applyCachedTitle(
+                        this@PlaybackService, cur.mediaId, cur.mediaMetadata.title?.toString().orEmpty(), cur.mediaMetadata.artist?.toString().orEmpty(),
+                    )
                     app.ytmdesk.android.widget.DeskMediaWidgetProvider.updateProgressAndLyric(
                         this@PlaybackService,
                         trackId = cur.mediaId,
-                        title = cur.mediaMetadata.title?.toString().orEmpty(),
+                        title = dispTitle,
                         artist = cur.mediaMetadata.artist?.toString().orEmpty(),
                         artworkUrl = cur.mediaMetadata.artworkUri?.toString().orEmpty(),
                         playing = player.isPlaying,
@@ -633,12 +641,18 @@ class PlaybackService : MediaLibraryService() {
                 refreshTimeline()
                 if (desk.quality.value?.trackId != mediaItem?.mediaId) desk.quality.value = null
                 val nextId = mediaItem?.mediaId
+                val nextArtist = mediaItem?.mediaMetadata?.artist?.toString().orEmpty()
+                val nextTitle = if (nextId != null) {
+                    app.ytmdesk.android.catalog.OriginalTitleResolver.applyCachedTitle(
+                        this@PlaybackService, nextId, mediaItem.mediaMetadata.title?.toString().orEmpty(), nextArtist,
+                    )
+                } else ""
                 val curFloat = desk.floatingState.value
                 if (curFloat.trackId != nextId) {
                     desk.floatingState.value = curFloat.copy(
                         trackId = nextId,
-                        title = mediaItem?.mediaMetadata?.title?.toString().orEmpty(),
-                        artist = mediaItem?.mediaMetadata?.artist?.toString().orEmpty(),
+                        title = nextTitle,
+                        artist = nextArtist,
                         artwork = mediaItem?.mediaMetadata?.artworkUri?.toString().orEmpty(),
                         playing = player.isPlaying,
                         positionMs = player.currentPosition.coerceAtLeast(0L),
@@ -653,8 +667,8 @@ class PlaybackService : MediaLibraryService() {
                 desk.listening.newPlay()
                 app.ytmdesk.android.widget.DeskMediaWidgetProvider.updateAll(
                     this@PlaybackService,
-                    mediaItem?.mediaMetadata?.title?.toString().orEmpty(),
-                    mediaItem?.mediaMetadata?.artist?.toString().orEmpty(),
+                    nextTitle,
+                    nextArtist,
                     mediaItem?.mediaMetadata?.artworkUri?.toString().orEmpty(),
                     player.isPlaying,
                     trackId = mediaItem?.mediaId.orEmpty(),

@@ -113,10 +113,19 @@ class YouTubeGateway internal constructor(
         browseCatalog("FEmusic_new_releases_albums", null, signedIn && !asGuest)
     internal suspend fun mixedForYou(): CatalogPage = browseCatalog("FEmusic_mixed_for_you", null, signedIn)
 
-    internal suspend fun searchSuggestions(input: String): List<String> {
+    internal suspend fun searchSuggestions(input: String): List<String> = searchSuggestionsRich(input).first
+
+    internal suspend fun searchSuggestionsRich(input: String): Pair<List<String>, List<RichSearchSuggestion>> {
+        if (signedIn) {
+            val authed = runCatching {
+                val reply = api.getSearchSuggestions(YouTubeClient.WEB_REMIX, input, setLogin = true)
+                if (reply.status.value in 200..299) CatalogParser.richSuggestions(reply.bodyAsText()) else null
+            }.getOrNull()
+            if (authed != null) return authed
+        }
         val reply = guestApi.getSearchSuggestions(YouTubeClient.WEB_REMIX, input, setLogin = false)
         check(reply.status.value in 200..299)
-        return CatalogParser.suggestions(reply.bodyAsText())
+        return CatalogParser.richSuggestions(reply.bodyAsText())
     }
 
     internal suspend fun radio(videoId: String): List<Track> {
@@ -147,9 +156,27 @@ class YouTubeGateway internal constructor(
     }
     suspend fun search(query: String): List<Track> = searchPage(query).tracks
 
-    internal suspend fun searchPage(query: String, section: SearchSection = SearchSection.All): CatalogPage =
-        catalogRequest("search.${section.name.lowercase()}") {
-            val response = guestApi.search(YouTubeClient.WEB_REMIX, query = query, params = section.params, setLogin = false)
+    internal suspend fun searchPage(
+        query: String,
+        section: SearchSection = SearchSection.All,
+        continuation: String? = null,
+    ): CatalogPage =
+        catalogRequest("search.${section.name.lowercase()}${if (continuation != null) ".more" else ""}") {
+            val q = query.takeIf { continuation == null }
+            val p = section.params.takeIf { continuation == null }
+            if (signedIn) {
+                try {
+                    val response = api.search(YouTubeClient.WEB_REMIX, query = q, params = p, continuation = continuation, setLogin = true)
+                    if (response.status.value in 200..299) {
+                        return@catalogRequest parseCatalog(response.bodyAsText())
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: InnerTubeHttpException) {
+                    if (error.status.value !in setOf(400, 401, 403)) throw error
+                }
+            }
+            val response = guestApi.search(YouTubeClient.WEB_REMIX, query = q, params = p, continuation = continuation, setLogin = false)
             if (response.status.value !in 200..299) throw InnerTubeHttpException("search", response.status)
             parseCatalog(response.bodyAsText())
         }

@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -55,9 +56,32 @@ internal class AppUpdateChecker(private val context: Context) {
             .build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("检查更新失败 (HTTP ${resp.code})")
-            val body = resp.body?.string().orEmpty()
+            val body = resp.body.string()
             val arr = JSONArray(body)
             val cur = parseSemVer(currentVersion())
+            val curTagClean = currentVersion().trim().removePrefix("v").removePrefix("V")
+            fun toInfo(obj: JSONObject, pre: Boolean): ReleaseUpdateInfo {
+                val assets = obj.optJSONArray("assets")
+                var apkUrl: String? = null
+                if (assets != null) {
+                    for (a in 0 until assets.length()) {
+                        val asset = assets.getJSONObject(a)
+                        val name = asset.optString("name")
+                        if (name.endsWith(".apk", ignoreCase = true)) {
+                            apkUrl = asset.optString("browser_download_url")
+                            break
+                        }
+                    }
+                }
+                return ReleaseUpdateInfo(
+                    versionTag = obj.optString("tag_name").trim(),
+                    changelog = obj.optString("body").take(800),
+                    htmlUrl = obj.optString("html_url"),
+                    apkDownloadUrl = apkUrl,
+                    isPrerelease = pre,
+                )
+            }
+            // Pass 1: strictly newer SemVer release
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 if (obj.optBoolean("draft", false)) continue
@@ -66,25 +90,20 @@ internal class AppUpdateChecker(private val context: Context) {
                 val tag = obj.optString("tag_name").trim()
                 val remote = parseSemVer(tag)
                 if (compareSemVer(remote, cur) > 0) {
-                    val assets = obj.optJSONArray("assets")
-                    var apkUrl: String? = null
-                    if (assets != null) {
-                        for (a in 0 until assets.length()) {
-                            val asset = assets.getJSONObject(a)
-                            val name = asset.optString("name")
-                            if (name.endsWith(".apk", ignoreCase = true)) {
-                                apkUrl = asset.optString("browser_download_url")
-                                break
-                            }
-                        }
+                    return@withContext toInfo(obj, pre)
+                }
+            }
+            // Pass 2: if Preview channel enabled, surface latest non-draft pre-release even if SemVer <= current
+            if (includeBeta) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    if (obj.optBoolean("draft", false)) continue
+                    if (!obj.optBoolean("prerelease", false)) continue
+                    val tag = obj.optString("tag_name").trim()
+                    val cleanTag = tag.removePrefix("v").removePrefix("V")
+                    if (tag.isNotEmpty() && !cleanTag.equals(curTagClean, ignoreCase = true)) {
+                        return@withContext toInfo(obj, true)
                     }
-                    return@withContext ReleaseUpdateInfo(
-                        versionTag = tag,
-                        changelog = obj.optString("body").take(800),
-                        htmlUrl = obj.optString("html_url"),
-                        apkDownloadUrl = apkUrl,
-                        isPrerelease = pre,
-                    )
                 }
             }
             null
@@ -96,9 +115,9 @@ internal class AppUpdateChecker(private val context: Context) {
         val file = File(context.cacheDir, "ytm-desk-update.apk")
         downloadHttp.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("下载安装包失败 (HTTP ${resp.code})")
-            resp.body?.byteStream()?.use { input ->
+            resp.body.byteStream().use { input ->
                 file.outputStream().use { out -> input.copyTo(out) }
-            } ?: error("安装包内容为空")
+            }
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_VIEW).apply {
