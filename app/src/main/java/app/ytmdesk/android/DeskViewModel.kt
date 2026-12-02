@@ -21,6 +21,11 @@ import app.ytmdesk.android.playback.PlaybackService
 import app.ytmdesk.android.playback.RemotePlaybackSnapshot
 import app.ytmdesk.android.playback.SmartDownloads
 import app.ytmdesk.android.playback.mediaItem
+import app.ytmdesk.android.widget.DeskMediaWidgetProvider
+import app.ytmdesk.android.widget.PlaylistWidgetProvider
+import app.ytmdesk.android.widget.WidgetPlaylistEntry
+import app.ytmdesk.android.widget.WidgetStateStore
+import app.ytmdesk.android.widget.WidgetTrackSnapshot
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -824,12 +829,19 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 })
                 sync(true)
-                // Position is sampled only while foregrounded & playing; zero background timer wakeups.
+                // Keep position sampled in foreground, or in background while floating overlay / Listen Together is active.
                 viewModelScope.launch {
-                    foregroundFlow.collectLatest { isFg ->
-                        if (!isFg) return@collectLatest
+                    combine(
+                        foregroundFlow,
+                        preferences.state,
+                        listenTogether,
+                    ) { isFg, prefs, lt ->
+                        Triple(isFg, prefs.overlayEnabled || prefs.nowWidgetEnabled, lt.role != LtRole.NONE)
+                    }.distinctUntilChanged().collectLatest { (isFg, hasOverlay, inLt) ->
+                        if (!isFg && !hasOverlay && !inLt) return@collectLatest
+                        val activeDelay = if (isFg) 350L else 500L
                         while (isActive) {
-                            if (player.isPlaying) { sync(); delay(350) }
+                            if (player.isPlaying) { sync(); delay(activeDelay) }
                             else delay(1000)
                         }
                     }
@@ -932,6 +944,11 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch {
+            var lastWidgetTrackId = ""
+            var lastWidgetPlaying: Boolean? = null
+            var lastWidgetLyric = ""
+            var lastWidgetPosMs = -10_000L
+            var lastWidgetFav: Boolean? = null
             combine(
                 combine(state, preferences.lyricOffsetUpdates) { cur, _ ->
                     val lyrics = if (cur.desktopLyricsEnabled) cur.desktopLyrics ?: cur.lyrics else cur.lyrics
@@ -949,23 +966,107 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                 val (cur, lyrics, offset) = base
                 val track = cur.current
                 val rows = tr?.takeIf { !cur.desktopLyricsEnabled && it.lyrics == lyrics }?.rows.orEmpty()
+                val prevFloat = desk.floatingState.value
+                val usePrevClock = track != null && prevFloat.trackId == track.id && prevFloat.sampledAtMs > cur.sampledAt
                 desk.floatingState.value = FloatingSnapshot(
                     trackId = track?.id,
                     title = track?.title.orEmpty(),
                     artist = track?.artist.orEmpty(),
                     artwork = track?.artwork.orEmpty(),
-                    playing = cur.playing,
-                    positionMs = cur.position,
-                    durationMs = cur.duration,
-                    sampledAtMs = cur.sampledAt,
-                    playbackRate = cur.playbackRate,
+                    playing = if (usePrevClock) prevFloat.playing else cur.playing,
+                    positionMs = if (usePrevClock) prevFloat.positionMs else cur.position,
+                    durationMs = if (usePrevClock && prevFloat.durationMs > 0L) prevFloat.durationMs else cur.duration,
+                    sampledAtMs = if (usePrevClock) prevFloat.sampledAtMs else cur.sampledAt,
+                    playbackRate = if (usePrevClock) prevFloat.playbackRate else cur.playbackRate,
                     lyrics = lyrics,
                     translations = rows,
                     romanizations = rom,
                     offsetMs = offset,
                     offsetSource = offsetSrc,
                 )
+                if (track != null) {
+                    val activeLyric = if (lyrics != null && lyrics.synced && lyrics.lines.isNotEmpty()) {
+                        val adjPos = cur.position + offset
+                        lyrics.lines.lastOrNull { it.start <= adjPos }?.text?.trim().orEmpty()
+                    } else ""
+                    val fav = WidgetStateStore.isTrackFavorited(desk, track.id)
+                    val posDelta = kotlin.math.abs(cur.position - lastWidgetPosMs)
+                    val changed = track.id != lastWidgetTrackId ||
+                        cur.playing != lastWidgetPlaying ||
+                        activeLyric != lastWidgetLyric ||
+                        fav != lastWidgetFav ||
+                        (cur.playing && posDelta >= 3_000L)
+                    if (changed) {
+                        lastWidgetTrackId = track.id
+                        lastWidgetPlaying = cur.playing
+                        lastWidgetLyric = activeLyric
+                        lastWidgetPosMs = cur.position
+                        lastWidgetFav = fav
+                        DeskMediaWidgetProvider.updateSnapshot(
+                            desk,
+                            WidgetTrackSnapshot(
+                                trackId = track.id,
+                                title = track.title.ifBlank { "YTM Desk Next" },
+                                artist = track.artist.ifBlank { "点击打开播放器" },
+                                artworkUrl = track.artwork,
+                                playing = cur.playing,
+                                positionMs = cur.position.coerceAtLeast(0L),
+                                durationMs = cur.duration.coerceAtLeast(0L),
+                                lyricLine = activeLyric,
+                                favorited = fav,
+                            ),
+                        )
+                    }
+                }
             }.collect { }
+        }
+        viewModelScope.launch {
+            combine(
+                preferences.state.map { it.pinnedShortcuts }.distinctUntilChanged(),
+                catalogCollections,
+                homeFeed,
+            ) { pins, cols, feed ->
+                val out = linkedMapOf<String, WidgetPlaylistEntry>()
+                pins.forEach { raw ->
+                    val parts = raw.split('|')
+                    val id = parts.getOrNull(0)?.trim().orEmpty()
+                    if (id.isNotBlank() && !id.startsWith("track:")) {
+                        out.putIfAbsent(
+                            id,
+                            WidgetPlaylistEntry(
+                                id = id,
+                                title = parts.getOrNull(1)?.trim().orEmpty().ifBlank { id },
+                                subtitle = parts.getOrNull(2)?.trim().orEmpty(),
+                                artworkUrl = parts.getOrNull(3)?.trim().orEmpty(),
+                            ),
+                        )
+                    }
+                }
+                cols.forEach { col ->
+                    if (out.size < 4 && col.id.isNotBlank()) {
+                        out.putIfAbsent(
+                            col.id,
+                            WidgetPlaylistEntry(col.id, col.title, col.subtitle, col.artwork),
+                        )
+                    }
+                }
+                feed?.shelves.orEmpty().forEach { shelf ->
+                    shelf.collections.forEach { col ->
+                        if (out.size < 4 && col.id.isNotBlank()) {
+                            out.putIfAbsent(
+                                col.id,
+                                WidgetPlaylistEntry(col.id, col.title, col.subtitle, col.artwork),
+                            )
+                        }
+                    }
+                }
+                if (out.isEmpty()) {
+                    out["VLLM"] = WidgetPlaylistEntry("VLLM", "喜欢的歌曲", "自动播放列表", "")
+                }
+                out.values.take(4)
+            }.distinctUntilChanged().collect { entries ->
+                PlaylistWidgetProvider.updateCollections(desk, entries)
+            }
         }
         viewModelScope.launch {
             combine(
@@ -1010,7 +1111,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch { val saved = recents.read(); mutable.update { it.copy(recent = saved) } }
         viewModelScope.launch {
-            state.map { it.current }.distinctUntilChanged().collectLatest { track ->
+            state.map { it.current }.distinctUntilChanged { a, b -> a?.id == b?.id }.collectLatest { track ->
                 lyricsJob?.cancel()
                 val prepared = warmed?.takeIf { it.trackId == track?.id }
                 val handoff = pendingHandoffLyrics?.takeIf { !isRemote() && it.first == track?.id }?.second
@@ -1076,11 +1177,27 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             if (resolving) "无法获取音源，请检查网络后重试"
             else "音频播放失败，请重试（${error.errorCodeName}）"
         }
-        mutable.update { it.copy(playing = p.isPlaying, buffering = p.playbackState == Player.STATE_BUFFERING,
-            resolvingAudio = resolving, playbackError = playbackError, nextLyricTrack = next,
-            queue = queue, index = p.currentMediaItemIndex, shuffle = p.shuffleModeEnabled, repeat = p.repeatMode, volume = p.volume,
-            position = p.currentPosition.coerceAtLeast(0), duration = p.duration.coerceAtLeast(0),
-            sampledAt = android.os.SystemClock.elapsedRealtime(), playbackRate = p.playbackParameters.speed.toDouble(), remotePlayback = false) }
+        val nextTrackId = queue.getOrNull(p.currentMediaItemIndex)?.id
+        mutable.update { prev ->
+            val trackChanged = nextTrackId != prev.current?.id
+            prev.copy(
+                playing = p.isPlaying, buffering = p.playbackState == Player.STATE_BUFFERING,
+                resolvingAudio = resolving, playbackError = playbackError, nextLyricTrack = next,
+                queue = queue, index = p.currentMediaItemIndex, shuffle = p.shuffleModeEnabled, repeat = p.repeatMode, volume = p.volume,
+                position = p.currentPosition.coerceAtLeast(0), duration = p.duration.coerceAtLeast(0),
+                sampledAt = android.os.SystemClock.elapsedRealtime(), playbackRate = p.playbackParameters.speed.toDouble(), remotePlayback = false,
+                lyrics = if (trackChanged) null else prev.lyrics,
+                candidates = if (trackChanged) emptyList() else prev.candidates,
+                sourceStatus = if (trackChanged) emptyMap() else prev.sourceStatus,
+                selectedSource = if (trackChanged) null else prev.selectedSource,
+                activeLyricService = if (trackChanged) null else prev.activeLyricService,
+                desktopLyrics = if (trackChanged) null else prev.desktopLyrics,
+                desktopLyricKey = if (trackChanged) null else prev.desktopLyricKey,
+                desktopLyricRevision = if (trackChanged) -1 else prev.desktopLyricRevision,
+                lyricsLoading = if (trackChanged) nextTrackId != null else prev.lyricsLoading,
+                lyricsError = if (trackChanged) null else prev.lyricsError,
+            )
+        }
     }
     fun home() = load(home = true) { gateway.homePage() }
 
@@ -1470,11 +1587,18 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             val artist = info?.artist.orEmpty()
             val art = info?.thumbnail?.ifBlank { null } ?: "https://i.ytimg.com/vi/${cmd.trackId}/hqdefault.jpg"
             val track = Track(cmd.trackId, title, artist, art)
-            p.setMediaItems(listOf(track.mediaItem()), 0, cmd.positionMs.coerceAtLeast(0L))
+            val targetPos = cmd.positionMs.coerceAtLeast(0L)
+            p.setMediaItems(listOf(track.mediaItem()), 0, targetPos)
             p.prepare()
             if (cmd.isPlaying) p.play() else p.pause()
             listenTogetherController.sendBufferReady(cmd.trackId)
             sync(refreshQueue = true)
+            viewModelScope.launch {
+                delay(250)
+                sync(refreshQueue = true)
+                delay(500)
+                sync()
+            }
             return@withContext
         }
         if (cmd.action == "pause" || (cmd.action != "seek" && !cmd.isPlaying && (p.isPlaying || p.playWhenReady))) p.pause()
@@ -1482,11 +1606,26 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             if (p.playerError != null || (p.playbackState == Player.STATE_IDLE && p.mediaItemCount > 0)) p.prepare()
             p.play()
         }
-        val diff = kotlin.math.abs(p.currentPosition.coerceAtLeast(0L) - cmd.positionMs)
+        val targetPos = cmd.positionMs.coerceAtLeast(0L)
+        val diff = kotlin.math.abs(p.currentPosition.coerceAtLeast(0L) - targetPos)
         if (diff > 350L) {
-            p.seekTo(cmd.positionMs.coerceAtLeast(0L))
+            p.seekTo(targetPos)
+            mutable.update {
+                it.copy(
+                    playing = cmd.isPlaying,
+                    position = targetPos,
+                    sampledAt = android.os.SystemClock.elapsedRealtime(),
+                )
+            }
+        } else {
+            sync()
         }
-        sync()
+        viewModelScope.launch {
+            delay(250)
+            sync()
+            delay(500)
+            sync()
+        }
     }
 
     private suspend fun fetchTrackMeta(id: String): Track {
@@ -2012,18 +2151,30 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         }
         val id = snapshot.optString("id")
         val track = if (id.matches(Regex("[A-Za-z0-9_-]{11}"))) Track(id, snapshot.optString("title"), snapshot.optString("artist"), "https://i.ytimg.com/vi/$id/hqdefault.jpg") else null
-        mutable.update { it.copy(queue = listOfNotNull(track), index = if (track == null) -1 else 0,
-            desktopLyrics = it.desktopLyrics.takeIf { _ -> it.current?.id == id },
-            desktopLyricKey = it.desktopLyricKey.takeIf { _ -> it.current?.id == id },
-            desktopLyricRevision = if (it.current?.id == id) it.desktopLyricRevision else -1,
-            playing = snapshot.optBoolean("playing"), volume = snapshot.optInt("volume", 100).coerceIn(0, 100) / 100f,
-            position = snapshot.optLong("positionMs").coerceAtLeast(0), duration = snapshot.optLong("durationMs").coerceAtLeast(0),
-            sampledAt = android.os.SystemClock.elapsedRealtime(), nextLyricTrack = null,
-            remoteQuality = snapshot.optJSONObject("quality")?.let { q ->
-                app.ytmdesk.android.playback.AudioQuality(id, q.optString("codec"), q.optInt("bitrate"), q.optInt("sampleRate"), q.optInt("channels"))
-            },
-            playbackRate = snapshot.optDouble("rate", 1.0).takeIf { it in 0.25..4.0 } ?: 1.0, remotePlayback = true,
-            buffering = false, resolvingAudio = false, playbackError = null) }
+        mutable.update { prev ->
+            val same = prev.current?.id == id
+            prev.copy(
+                queue = listOfNotNull(track), index = if (track == null) -1 else 0,
+                lyrics = if (same) prev.lyrics else null,
+                candidates = if (same) prev.candidates else emptyList(),
+                sourceStatus = if (same) prev.sourceStatus else emptyMap(),
+                selectedSource = if (same) prev.selectedSource else null,
+                activeLyricService = if (same) prev.activeLyricService else null,
+                lyricsLoading = if (same) prev.lyricsLoading else track != null,
+                lyricsError = if (same) prev.lyricsError else null,
+                desktopLyrics = prev.desktopLyrics.takeIf { same },
+                desktopLyricKey = prev.desktopLyricKey.takeIf { same },
+                desktopLyricRevision = if (same) prev.desktopLyricRevision else -1,
+                playing = snapshot.optBoolean("playing"), volume = snapshot.optInt("volume", 100).coerceIn(0, 100) / 100f,
+                position = snapshot.optLong("positionMs").coerceAtLeast(0), duration = snapshot.optLong("durationMs").coerceAtLeast(0),
+                sampledAt = android.os.SystemClock.elapsedRealtime(), nextLyricTrack = null,
+                remoteQuality = snapshot.optJSONObject("quality")?.let { q ->
+                    app.ytmdesk.android.playback.AudioQuality(id, q.optString("codec"), q.optInt("bitrate"), q.optInt("sampleRate"), q.optInt("channels"))
+                },
+                playbackRate = snapshot.optDouble("rate", 1.0).takeIf { it in 0.25..4.0 } ?: 1.0, remotePlayback = true,
+                buffering = false, resolvingAudio = false, playbackError = null,
+            )
+        }
     }
     private suspend fun fetchLyrics(track: Track, saveResult: Boolean) {
         try {

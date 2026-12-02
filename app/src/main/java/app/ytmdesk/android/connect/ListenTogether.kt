@@ -338,21 +338,28 @@ class ListenTogetherController(private val scope: CoroutineScope) {
     val hostSyncNeeded = hostSyncNeededMutable.asSharedFlow()
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .pingInterval(45, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
     private var socket: WebSocket? = null
     private var pingJob: Job? = null
+    private var reconnectJob: Job? = null
     private val pingSeq = AtomicLong(0L)
     @Volatile private var clockOffsetMs = 0L
     @Volatile private var pingSamples = 0
     @Volatile private var localUsername = ""
     @Volatile private var targetServerUrl = ListenTogetherProtocol.DEFAULT_RELAY_URL
+    @Volatile private var sessionToken = ""
+    @Volatile private var manualClose = false
+    @Volatile private var reconnectAttempts = 0
+    @Volatile private var lastServerActivityAt = 0L
     private var pendingCreate: Boolean = false
     private var pendingJoinRoom: String? = null
+    private var pendingReconnectToken: String? = null
+    private val reconnectDelaysMs = longArrayOf(1000L, 2000L, 3000L, 5000L, 7000L, 10000L, 12000L, 15000L, 15000L, 15000L)
 
     fun createRoom(username: String, customServer: String? = null) {
         val name = username.trim().take(32)
@@ -366,9 +373,13 @@ class ListenTogetherController(private val scope: CoroutineScope) {
         }
         localUsername = name
         targetServerUrl = server
+        sessionToken = ""
+        reconnectAttempts = 0
+        manualClose = false
         pendingCreate = true
         pendingJoinRoom = null
-        connectSocket(server, "正在创建共同收听房间…", waiting = false)
+        pendingReconnectToken = null
+        connectSocket(server, "正在创建共同收听房间…", waiting = false, isReconnect = false)
     }
 
     fun joinRoom(inviteCode: String, username: String) {
@@ -383,12 +394,17 @@ class ListenTogetherController(private val scope: CoroutineScope) {
         }
         localUsername = name
         targetServerUrl = decoded.first
+        sessionToken = ""
+        reconnectAttempts = 0
+        manualClose = false
         pendingCreate = false
         pendingJoinRoom = decoded.second
-        connectSocket(decoded.first, "正在连接并等待加入房间…", waiting = true)
+        pendingReconnectToken = null
+        connectSocket(decoded.first, "正在连接并等待加入房间…", waiting = true, isReconnect = false)
     }
 
     fun leaveRoom() {
+        manualClose = true
         sendRaw("leave_room", ByteArray(0))
         closeInternal(clearError = true)
     }
@@ -493,8 +509,61 @@ class ListenTogetherController(private val scope: CoroutineScope) {
         return (pos + delta).coerceAtLeast(0L)
     }
 
-    private fun connectSocket(url: String, statusMsg: String, waiting: Boolean) {
-        closeInternal(clearError = true)
+    private fun closeSocketOnly() {
+        pingJob?.cancel()
+        pingJob = null
+        val prev = socket
+        socket = null
+        prev?.close(1000, "Reconnect")
+    }
+
+    private fun scheduleReconnect(reason: String) {
+        val token = sessionToken
+        if (manualClose || token.isBlank() || mutable.value.role == LtRole.NONE) {
+            closeInternal(clearError = false, errorMsg = reason.ifBlank { "与共同收听服务器的连接已断开" })
+            return
+        }
+        if (reconnectAttempts >= reconnectDelaysMs.size) {
+            closeInternal(clearError = false, errorMsg = reason.ifBlank { "多次自动重连失败，已离开房间" })
+            return
+        }
+        val delayMs = reconnectDelaysMs[reconnectAttempts]
+        reconnectAttempts++
+        val attempt = reconnectAttempts
+        mutable.update {
+            it.copy(
+                connecting = true,
+                connected = false,
+                error = "",
+                statusMessage = "连接波动，正在自动重连 ($attempt/${reconnectDelaysMs.size})…",
+            )
+        }
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch(Dispatchers.IO) {
+            delay(delayMs)
+            if (manualClose || sessionToken.isBlank()) return@launch
+            pendingCreate = false
+            pendingJoinRoom = null
+            pendingReconnectToken = sessionToken
+            connectSocket(
+                targetServerUrl,
+                "连接波动，正在自动重连 ($attempt/${reconnectDelaysMs.size})…",
+                waiting = false,
+                isReconnect = true,
+            )
+        }
+    }
+
+    private fun connectSocket(url: String, statusMsg: String, waiting: Boolean, isReconnect: Boolean) {
+        reconnectJob?.cancel()
+        reconnectJob = null
+        if (isReconnect) {
+            closeSocketOnly()
+        } else {
+            closeInternal(clearError = true)
+        }
+        manualClose = false
+        lastServerActivityAt = System.currentTimeMillis()
         mutable.update {
             it.copy(
                 connecting = true,
@@ -509,9 +578,15 @@ class ListenTogetherController(private val scope: CoroutineScope) {
         val ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (socket !== webSocket) return
+                lastServerActivityAt = System.currentTimeMillis()
                 mutable.update { it.copy(connecting = false, connected = true) }
-                startPing()
+                startPing(webSocket)
                 when {
+                    pendingReconnectToken != null -> {
+                        val token = pendingReconnectToken!!
+                        pendingReconnectToken = null
+                        sendRaw("reconnect", ListenTogetherProtocol.Writer().apply { string(1, token) }.toByteArray())
+                    }
                     pendingCreate -> {
                         pendingCreate = false
                         sendRaw("create_room", ListenTogetherProtocol.Writer().apply { string(1, localUsername) }.toByteArray())
@@ -526,33 +601,52 @@ class ListenTogetherController(private val scope: CoroutineScope) {
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 if (socket !== webSocket) return
+                lastServerActivityAt = System.currentTimeMillis()
                 handleMessage(bytes.toByteArray())
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (socket !== webSocket) return
-                closeInternal(clearError = false, errorMsg = if (mutable.value.role != LtRole.NONE) "与共同收听服务器的连接已断开" else "")
+                pingJob?.cancel()
+                pingJob = null
+                socket = null
+                if (!manualClose && sessionToken.isNotBlank() && mutable.value.role != LtRole.NONE) {
+                    scheduleReconnect("与共同收听服务器的连接已断开")
+                } else {
+                    closeInternal(clearError = false, errorMsg = if (mutable.value.role != LtRole.NONE) "与共同收听服务器的连接已断开" else "")
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (socket !== webSocket) return
-                closeInternal(clearError = false, errorMsg = t.message ?: "无法连接到同步服务器")
+                pingJob?.cancel()
+                pingJob = null
+                socket = null
+                if (!manualClose && sessionToken.isNotBlank() && mutable.value.role != LtRole.NONE) {
+                    scheduleReconnect(t.message ?: "网络连接中断")
+                } else {
+                    closeInternal(clearError = false, errorMsg = t.message ?: "无法连接到同步服务器")
+                }
             }
         })
         socket = ws
     }
 
-    private fun startPing() {
+    private fun startPing(boundSocket: WebSocket) {
         pingJob?.cancel()
         pingJob = scope.launch(Dispatchers.IO) {
-            while (isActive) {
+            while (isActive && socket === boundSocket) {
                 val now = System.currentTimeMillis()
+                if (lastServerActivityAt > 0L && now - lastServerActivityAt > 45_000L) {
+                    boundSocket.cancel()
+                    return@launch
+                }
                 val w = ListenTogetherProtocol.Writer().apply {
                     int64(1, now)
                     int64(2, pingSeq.incrementAndGet())
                 }
                 sendRaw("ping", w.toByteArray())
-                delay(20_000L)
+                delay(15_000L)
             }
         }
     }
@@ -563,16 +657,21 @@ class ListenTogetherController(private val scope: CoroutineScope) {
     }
 
     private fun closeInternal(clearError: Boolean, errorMsg: String = "") {
+        reconnectJob?.cancel()
+        reconnectJob = null
         pingJob?.cancel()
         pingJob = null
-        socket?.close(1000, "Leave")
+        val prev = socket
         socket = null
+        prev?.close(1000, "Leave")
+        sessionToken = ""
+        reconnectAttempts = 0
         clockOffsetMs = 0L
         pingSamples = 0
-        mutable.update { prev ->
+        mutable.update { prevState ->
             ListenTogetherState(
-                autoApprove = prev.autoApprove,
-                syncVolume = prev.syncVolume,
+                autoApprove = prevState.autoApprove,
+                syncVolume = prevState.syncVolume,
                 error = if (clearError) "" else errorMsg,
             )
         }
@@ -604,13 +703,16 @@ class ListenTogetherController(private val scope: CoroutineScope) {
                 }
             }
             "room_created" -> {
-                var room = ""; var uid = ""
+                var room = ""; var uid = ""; var token = ""
                 r.readFields { f, _, _, b, _ ->
                     when (f) {
                         1 -> room = b?.toString(Charsets.UTF_8).orEmpty()
                         2 -> uid = b?.toString(Charsets.UTF_8).orEmpty()
+                        3 -> token = b?.toString(Charsets.UTF_8).orEmpty()
                     }
                 }
+                if (token.isNotBlank()) sessionToken = token
+                reconnectAttempts = 0
                 val invite = ListenTogetherProtocol.encodeInvite(targetServerUrl, room)
                 mutable.update {
                     it.copy(
@@ -646,14 +748,17 @@ class ListenTogetherController(private val scope: CoroutineScope) {
                 }
             }
             "join_approved" -> {
-                var room = ""; var uid = ""; var roomSt: ListenTogetherProtocol.DecodedRoomState? = null
+                var room = ""; var uid = ""; var token = ""; var roomSt: ListenTogetherProtocol.DecodedRoomState? = null
                 r.readFields { f, _, _, b, _ ->
                     when (f) {
                         1 -> room = b?.toString(Charsets.UTF_8).orEmpty()
                         2 -> uid = b?.toString(Charsets.UTF_8).orEmpty()
+                        3 -> token = b?.toString(Charsets.UTF_8).orEmpty()
                         4 -> if (b != null) roomSt = ListenTogetherProtocol.decodeRoomState(b)
                     }
                 }
+                if (token.isNotBlank()) sessionToken = token
+                reconnectAttempts = 0
                 val rs = roomSt
                 val invite = ListenTogetherProtocol.encodeInvite(targetServerUrl, room)
                 val posMs = if (rs != null) estimatePos(rs.positionMs, rs.lastUpdateMs, rs.isPlaying) else 0L
@@ -681,9 +786,54 @@ class ListenTogetherController(private val scope: CoroutineScope) {
                     syncMutable.tryEmit(LtSyncCommand("state", rs.currentTrack.id, rs.currentTrack, rs.isPlaying, posMs, rs.volume))
                 }
             }
+            "reconnected" -> {
+                var room = ""; var uid = ""; var roomSt: ListenTogetherProtocol.DecodedRoomState? = null; var isHost = false
+                r.readFields { f, _, v, b, _ ->
+                    when (f) {
+                        1 -> room = b?.toString(Charsets.UTF_8).orEmpty()
+                        2 -> uid = b?.toString(Charsets.UTF_8).orEmpty()
+                        3 -> if (b != null) roomSt = ListenTogetherProtocol.decodeRoomState(b)
+                        4 -> isHost = v != 0L
+                    }
+                }
+                reconnectAttempts = 0
+                val rs = roomSt
+                val prev = mutable.value
+                val finalRoom = room.ifBlank { prev.roomCode }
+                val finalUid = uid.ifBlank { prev.userId }
+                val nextRole = if (isHost || rs?.hostId == finalUid) LtRole.HOST else LtRole.GUEST
+                val invite = ListenTogetherProtocol.encodeInvite(targetServerUrl, finalRoom)
+                val posMs = if (rs != null) estimatePos(rs.positionMs, rs.lastUpdateMs, rs.isPlaying) else prev.positionMs
+                mutable.update {
+                    it.copy(
+                        connecting = false,
+                        connected = true,
+                        role = nextRole,
+                        roomCode = finalRoom,
+                        inviteCode = invite,
+                        userId = finalUid,
+                        hostId = rs?.hostId ?: it.hostId,
+                        users = rs?.users ?: it.users,
+                        currentTrack = rs?.currentTrack ?: it.currentTrack,
+                        isPlaying = rs?.isPlaying ?: it.isPlaying,
+                        positionMs = posMs,
+                        volume = rs?.volume ?: it.volume,
+                        revision = rs?.revision ?: it.revision,
+                        waitingApproval = false,
+                        error = "",
+                        statusMessage = "网络恢复，已自动重连回房间",
+                    )
+                }
+                if (nextRole == LtRole.HOST) {
+                    hostSyncNeededMutable.tryEmit(Unit)
+                } else if (rs?.currentTrack != null) {
+                    syncMutable.tryEmit(LtSyncCommand("state", rs.currentTrack.id, rs.currentTrack, rs.isPlaying, posMs, rs.volume))
+                }
+            }
             "join_rejected" -> {
                 var reason = ""
                 r.readFields { f, _, _, b, _ -> if (f == 1) reason = b?.toString(Charsets.UTF_8).orEmpty() }
+                manualClose = true
                 closeInternal(clearError = false, errorMsg = reason.ifBlank { "主持人未批准您的加入申请" })
             }
             "user_joined" -> {
@@ -732,11 +882,24 @@ class ListenTogetherController(private val scope: CoroutineScope) {
             "kicked" -> {
                 var reason = ""
                 r.readFields { f, _, _, b, _ -> if (f == 1) reason = b?.toString(Charsets.UTF_8).orEmpty() }
+                manualClose = true
                 closeInternal(clearError = false, errorMsg = reason.ifBlank { "您已被移出房间" })
             }
             "error" -> {
-                var message = ""
-                r.readFields { f, _, _, b, _ -> if (f == 2) message = b?.toString(Charsets.UTF_8).orEmpty() }
+                var code = ""; var message = ""
+                r.readFields { f, _, _, b, _ ->
+                    when (f) {
+                        1 -> code = b?.toString(Charsets.UTF_8).orEmpty()
+                        2 -> message = b?.toString(Charsets.UTF_8).orEmpty()
+                    }
+                }
+                val fatal = code.contains("SESSION", ignoreCase = true) || code.contains("ROOM_NOT_FOUND", ignoreCase = true) ||
+                    message.contains("session", ignoreCase = true) || message.contains("expired", ignoreCase = true)
+                if (fatal && reconnectAttempts > 0) {
+                    manualClose = true
+                    closeInternal(clearError = false, errorMsg = message.ifBlank { "原房间已过期或已关闭，请重新创建或加入" })
+                    return
+                }
                 mutable.update { it.copy(error = message.ifBlank { "同步发生错误" }, waitingApproval = false) }
             }
             "sync_playback" -> {

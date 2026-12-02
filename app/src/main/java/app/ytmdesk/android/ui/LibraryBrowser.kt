@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: MusicCollection?,
     open: (MusicCollection) -> Unit, modifier: Modifier, initialCategory: LibraryCategory,
-    close: () -> Unit, signIn: () -> Unit, columns: Int = 2) {
+    close: () -> Unit, signIn: () -> Unit, columns: Int = 2, compact: Boolean = false) {
     val scope = rememberCoroutineScope()
     var category by remember(initialCategory) { mutableStateOf(initialCategory) }
     val uriHandler = LocalUriHandler.current
@@ -120,73 +120,52 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
     val colors = MaterialTheme.colorScheme
     Column(modifier) {
         val strings = LocalDeskStrings.current
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            PlayerButton(Glyph.Back, "返回", colors.onBackground, onClick = close)
-            Text(collection?.category ?: "音乐库", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            if (collection != null) {
-                val isPinned = options.pinnedShortcuts.any { it.startsWith("${collection.id}|") }
-                FilterChip(
-                    selected = isPinned,
-                    onClick = {
-                        vm.togglePinShortcut(collection.id, displayTitle.ifBlank { collection.title }, collection.subtitle.ifBlank { collection.category }, collection.artwork)
-                        android.widget.Toast.makeText(
-                            context,
-                            strings(if (isPinned) "已取消首页置顶" else "已置顶到首页"),
-                            android.widget.Toast.LENGTH_SHORT,
-                        ).show()
-                    },
-                    label = { Text(if (isPinned) "已置顶" else "置顶", fontSize = 12.sp) },
-                    modifier = Modifier.padding(end = 6.dp),
-                )
+        if (collection != null || !compact) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                PlayerButton(Glyph.Back, "返回", colors.onBackground, onClick = close)
+                Text(collection?.category ?: "音乐库", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (collection != null) {
+                    val isPinned = options.pinnedShortcuts.any { it.startsWith("${collection.id}|") }
+                    FilterChip(
+                        selected = isPinned,
+                        onClick = {
+                            vm.togglePinShortcut(collection.id, displayTitle.ifBlank { collection.title }, collection.subtitle.ifBlank { collection.category }, collection.artwork)
+                            android.widget.Toast.makeText(
+                                context,
+                                strings(if (isPinned) "已取消首页置顶" else "已置顶到首页"),
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                        label = { Text(if (isPinned) "已置顶" else "置顶", fontSize = 12.sp) },
+                        modifier = Modifier.padding(end = 6.dp),
+                    )
+                }
             }
         }
         if (collection == null) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = if (compact) 2.dp else 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 LibraryCategory.entries.forEach { value ->
                     FilterChip(
                         value == category,
                         onClick = { category = value },
                         enabled = !busy,
                         shape = RoundedCornerShape(50),
-                        label = { Text(value.title, maxLines = 1) },
+                        modifier = if (compact) Modifier.height(30.dp) else Modifier,
+                        label = { Text(value.title, maxLines = 1, fontSize = if (compact) 12.sp else 13.sp) },
                     )
                 }
                 if (category == LibraryCategory.Playlists && vm.librarySignedIn) {
-                    TextButton(onClick = { newPlaylist = true }, enabled = !busy) { Text(LocalDeskStrings.current("新建")) }
-                }
-            }
-            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(
-                        onClick = { open(MusicCollection("VLLM", "喜欢的歌曲", "自动播放列表", "")) },
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.surfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(colors.primary.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
-                                PlayerIcon(Glyph.Library, null, colors.primary, 18)
-                            }
-                            Text("喜欢的歌曲", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    Surface(
-                        onClick = { category = LibraryCategory.Local },
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.surfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(colors.primary.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
-                                PlayerIcon(Glyph.Download, null, colors.primary, 18)
-                            }
-                            Column {
-                                Text("离线下载", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${state.downloads.size} 首", fontSize = 11.sp, color = colors.onSurfaceVariant)
-                            }
-                        }
-                    }
+                    TextButton(
+                        onClick = { newPlaylist = true },
+                        enabled = !busy,
+                        modifier = if (compact) Modifier.height(30.dp) else Modifier,
+                        contentPadding = if (compact) PaddingValues(horizontal = 8.dp, vertical = 0.dp) else ButtonDefaults.TextButtonContentPadding,
+                    ) { Text(LocalDeskStrings.current("新建"), fontSize = if (compact) 12.sp else 14.sp) }
                 }
             }
         }
@@ -208,8 +187,56 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
             if (pinnedOrder.isEmpty()) rawCollections
             else rawCollections.sortedBy { pinnedOrder[it.id] ?: Int.MAX_VALUE }
         }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(
+            Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = if (compact) 12.dp else 16.dp, vertical = if (compact) 4.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+        ) {
+            if (collection == null) item("library-quick-cards") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        onClick = { open(MusicCollection("VLLM", "喜欢的歌曲", "自动播放列表", "")) },
+                        shape = RoundedCornerShape(if (compact) 12.dp else 16.dp),
+                        color = colors.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 7.dp else 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(Modifier.size(if (compact) 26.dp else 34.dp).clip(RoundedCornerShape(8.dp)).background(colors.primary.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                                PlayerIcon(Glyph.Library, null, colors.primary, if (compact) 15 else 18)
+                            }
+                            Text("喜欢的歌曲", fontWeight = FontWeight.SemiBold, fontSize = if (compact) 12.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Surface(
+                        onClick = { category = LibraryCategory.Local },
+                        shape = RoundedCornerShape(if (compact) 12.dp else 16.dp),
+                        color = colors.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 7.dp else 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(Modifier.size(if (compact) 26.dp else 34.dp).clip(RoundedCornerShape(8.dp)).background(colors.primary.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                                PlayerIcon(Glyph.Download, null, colors.primary, if (compact) 15 else 18)
+                            }
+                            if (compact) {
+                                Text("离线下载 · ${state.downloads.size} 首", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            } else {
+                                Column {
+                                    Text("离线下载", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${state.downloads.size} 首", fontSize = 11.sp, color = colors.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (isLocal) item("local-header") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -287,6 +314,7 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                             allArtistTracks.firstOrNull()?.let { vm.playRelated(it) }
                         },
                         onOpenOfficial = officialUrl?.let { url -> { runCatching { uriHandler.openUri(url) } } },
+                        compact = compact,
                     )
                 } else {
                 CollectionHero(hero, playEnabled = state.ready && songs.isNotEmpty() && !shuffleRequested,
@@ -316,7 +344,8 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                             }
                         }
                     } else null,
-                    busy = busy)
+                    busy = busy,
+                    compact = compact)
                 }
                 state.offlineNotice?.let { Text(it, Modifier.padding(top = 8.dp), color = colors.onSurfaceVariant) }
             }
@@ -324,7 +353,7 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                 itemsIndexed(rows.shelves, key = { idx, sh -> "artist-shelf:$idx:${sh.title}" }) { _, shelf ->
                     if (shelf.tracks.isNotEmpty() && shelf.collections.isEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            BrowseSectionTitle(shelf.title)
+                            BrowseSectionTitle(shelf.title, compact = compact)
                             shelf.tracks.take(10).forEach { song ->
                                 TrackRow(song, song.id == state.current?.id, state.ready) { vm.play(song, shelf.tracks) }
                             }
@@ -334,6 +363,8 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                             shelf = shelf,
                             play = { track, list -> vm.play(track, list) },
                             open = open,
+                            cardWidthDp = if (compact) 108 else 144,
+                            compact = compact,
                         )
                     }
                 }
@@ -352,7 +383,7 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                     TextButton(onClick = { scope.launch { load() } }) { Text(LocalDeskStrings.current("重新加载")) }
             }
             if (collection != null && songs.isNotEmpty()) item("track-list-title") {
-                BrowseSectionTitle(if (rows?.continuation == null) "歌曲 · ${songs.size} 首" else "歌曲")
+                BrowseSectionTitle(if (rows?.continuation == null) "歌曲 · ${songs.size} 首" else "歌曲", compact = compact)
             }
             itemsIndexed(songs, key = { _, song -> song.id }) { index, song ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -479,34 +510,49 @@ private fun ArtistHeroCard(
     onShuffle: () -> Unit,
     onRadio: () -> Unit,
     onOpenOfficial: (() -> Unit)?,
+    compact: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(if (compact) 16.dp else 22.dp)).background(
             Brush.verticalGradient(listOf(colors.primary.copy(alpha = .24f), colors.surface))
-        ).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        ).padding(if (compact) 10.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            CollectionCover(item, Modifier.size(96.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                RawText(item.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp)) {
+            CollectionCover(item, Modifier.size(if (compact) 62.dp else 96.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                RawText(item.title, style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
                 if (item.subtitle.isNotBlank()) {
-                    RawText(item.subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    RawText(item.subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onShuffle, enabled = playEnabled) {
-                PlayerIcon(Glyph.Shuffle, null, if (playEnabled) colors.onPrimary else colors.onSurfaceVariant, 17)
-                Spacer(Modifier.width(6.dp))
-                Text(LocalDeskStrings.current("随机播放"))
+            Button(
+                onClick = onShuffle,
+                enabled = playEnabled,
+                modifier = if (compact) Modifier.height(34.dp) else Modifier,
+                contentPadding = if (compact) PaddingValues(horizontal = 12.dp, vertical = 0.dp) else ButtonDefaults.ContentPadding,
+            ) {
+                PlayerIcon(Glyph.Shuffle, null, if (playEnabled) colors.onPrimary else colors.onSurfaceVariant, 16)
+                Spacer(Modifier.width(5.dp))
+                Text(LocalDeskStrings.current("随机播放"), fontSize = if (compact) 12.sp else 14.sp)
             }
-            OutlinedButton(onClick = onRadio, enabled = playEnabled) {
-                Text(LocalDeskStrings.current("电台"))
+            OutlinedButton(
+                onClick = onRadio,
+                enabled = playEnabled,
+                modifier = if (compact) Modifier.height(34.dp) else Modifier,
+                contentPadding = if (compact) PaddingValues(horizontal = 12.dp, vertical = 0.dp) else ButtonDefaults.ContentPadding,
+            ) {
+                Text(LocalDeskStrings.current("电台"), fontSize = if (compact) 12.sp else 14.sp)
             }
             if (onOpenOfficial != null) {
-                TextButton(onClick = onOpenOfficial) { Text(LocalDeskStrings.current("官网主页")) }
+                TextButton(
+                    onClick = onOpenOfficial,
+                    modifier = if (compact) Modifier.height(34.dp) else Modifier,
+                    contentPadding = if (compact) PaddingValues(horizontal = 8.dp, vertical = 0.dp) else ButtonDefaults.TextButtonContentPadding,
+                ) { Text(LocalDeskStrings.current("官网主页"), fontSize = if (compact) 12.sp else 14.sp) }
             }
         }
     }
@@ -517,23 +563,53 @@ private fun CollectionHero(item: MusicCollection, playEnabled: Boolean, onPlay: 
     onShuffle: () -> Unit, shuffleEnabled: Boolean,
     downloading: Boolean, onDownload: () -> Unit, showDownload: Boolean, downloadEnabled: Boolean, onCancel: () -> Unit,
     onShare: (() -> Unit)?, onOpenOfficial: (() -> Unit)?,
-    onRename: (() -> Unit)?, onAdd: (() -> Unit)?, busy: Boolean) {
+    onRename: (() -> Unit)?, onAdd: (() -> Unit)?, busy: Boolean, compact: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     var menu by remember(item.id) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(if (compact) 16.dp else 22.dp)).background(
         Brush.verticalGradient(listOf(colors.primary.copy(alpha = .18f), colors.surface))
-    ).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            CollectionCover(item, Modifier.size(104.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                RawText(item.title, style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    ).padding(if (compact) 10.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp)) {
+            CollectionCover(item, Modifier.size(if (compact) 64.dp else 104.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                RawText(item.title, style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold, maxLines = if (compact) 1 else 3, overflow = TextOverflow.Ellipsis)
                 if (item.subtitle.isNotBlank())
                     RawText(item.subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (compact) {
+                Button(
+                    onClick = onPlay,
+                    enabled = playEnabled,
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                ) {
+                    PlayerIcon(Glyph.Play, null, if (playEnabled) colors.onPrimary else colors.onSurfaceVariant, 15)
+                    Spacer(Modifier.width(4.dp))
+                    Text(LocalDeskStrings.current("播放"), fontSize = 12.sp)
+                }
+                PlayerButton(Glyph.Shuffle, "随机播放歌单", colors.primary, enabled = shuffleEnabled, onClick = onShuffle)
+                if (showDownload) PlayerButton(
+                    if (downloading) Glyph.Close else Glyph.Download,
+                    if (downloading) "停止下载" else "下载全部",
+                    if (downloading || downloadEnabled) colors.primary else colors.onSurfaceVariant,
+                    enabled = downloading || downloadEnabled,
+                    onClick = if (downloading) onCancel else onDownload,
+                )
+                if (onAdd != null || onRename != null || onShare != null || onOpenOfficial != null) Box {
+                    PlayerButton(Glyph.More, "歌单选项", colors.onSurface, !busy) { menu = true }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        if (onAdd != null) DropdownMenuItem(text = { Text(LocalDeskStrings.current("加入当前歌曲")) }, onClick = { menu = false; onAdd() })
+                        if (onRename != null) DropdownMenuItem(text = { Text(LocalDeskStrings.current("重命名歌单")) }, onClick = { menu = false; onRename() })
+                        if (onShare != null) DropdownMenuItem(text = { Text(LocalDeskStrings.current("分享歌单")) }, onClick = { menu = false; onShare() })
+                        if (onOpenOfficial != null) DropdownMenuItem(text = { Text(LocalDeskStrings.current("在 YouTube Music 打开")) },
+                            onClick = { menu = false; onOpenOfficial() })
+                    }
+                }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (!compact) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(onClick = onPlay, enabled = playEnabled, contentPadding = PaddingValues(horizontal = 13.dp)) {
                 PlayerIcon(Glyph.Play, null, if (playEnabled) colors.onPrimary else colors.onSurfaceVariant, 17)
                 Spacer(Modifier.width(5.dp))

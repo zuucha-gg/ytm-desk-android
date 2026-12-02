@@ -35,6 +35,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -64,7 +65,7 @@ internal fun TimedLyricList(
     lyrics: Lyrics?, trackId: String?, sample: LyricClock, readings: Map<Int, String>,
     showRoman: Boolean, showTranslation: Boolean, follow: Boolean, onManualScroll: () -> Unit,
     theme: DeskTheme, sizePercent: Int, animateSweep: Boolean, tapToSeek: Boolean,
-    onSeek: (Long) -> Unit, modifier: Modifier = Modifier,
+    onSeek: (Long) -> Unit, modifier: Modifier = Modifier, compact: Boolean = false, centerActive: Boolean = false,
 ) {
     val lines = lyrics?.lines.orEmpty()
     val synced = lyrics?.synced == true
@@ -104,14 +105,22 @@ internal fun TimedLyricList(
         clock.longValue = latest.at(SystemClock.elapsedRealtime())
     }
     LaunchedEffect(dragged) { if (dragged) onManualScroll() }
-    LaunchedEffect(trackId, lyrics, index, follow, dragged) {
+    LaunchedEffect(trackId, lyrics, index, follow, dragged, centerActive) {
         if (dragged || !follow || lyrics == null) return@LaunchedEffect
         if (index < 0) {
             if (list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0) list.scrollToItem(0)
             return@LaunchedEffect
         }
         val height = snapshotFlow { list.layoutInfo.viewportSize.height }.first { it > 0 }
-        val offset = -(height * .27f).toInt()
+        val beforePad = list.layoutInfo.beforeContentPadding
+        val itemH = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.size
+            ?: (height * (if (compact) 0.24f else 0.18f)).toInt()
+        val desiredTop = if (centerActive) {
+            ((height - itemH) / 2).coerceAtLeast(0)
+        } else {
+            (height * (if (compact) .24f else .27f)).toInt()
+        }
+        val offset = beforePad - desiredTop
         if (kotlin.math.abs(list.firstVisibleItemIndex - index) > 5) list.scrollToItem(index, offset)
         else list.animateScrollToItem(index, offset)
     }
@@ -120,27 +129,57 @@ internal fun TimedLyricList(
     val highlight = if (theme.light) colors.primary else androidx.compose.ui.graphics.lerp(colors.primary, Color.White, .22f)
     val scale = sizePercent / 100f
     val baseStyle = MaterialTheme.typography.headlineSmall
-    val mainStyle = when (theme.look) {
-        ThemeLook.Terminal -> baseStyle.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium,
-            fontSize = (26 * scale).sp, lineHeight = (35 * scale).sp)
-        ThemeLook.Minimal -> baseStyle.copy(fontWeight = FontWeight.Medium, fontSize = (27 * scale).sp, lineHeight = (37 * scale).sp)
-        ThemeLook.Spotlight, ThemeLook.Hdr, ThemeLook.Light -> baseStyle.copy(fontWeight = FontWeight.ExtraBold,
-            fontSize = (30 * scale).sp, lineHeight = (39 * scale).sp)
-        else -> baseStyle.copy(fontWeight = FontWeight.Bold, fontSize = (28 * scale).sp, lineHeight = (37 * scale).sp)
+    val mainStyle = if (compact) {
+        when (theme.look) {
+            ThemeLook.Terminal -> baseStyle.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium,
+                fontSize = (18 * scale).sp, lineHeight = (24 * scale).sp)
+            ThemeLook.Minimal -> baseStyle.copy(fontWeight = FontWeight.Medium, fontSize = (19 * scale).sp, lineHeight = (25 * scale).sp)
+            else -> baseStyle.copy(fontWeight = FontWeight.Bold, fontSize = (20 * scale).sp, lineHeight = (26 * scale).sp)
+        }
+    } else {
+        when (theme.look) {
+            ThemeLook.Terminal -> baseStyle.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium,
+                fontSize = (26 * scale).sp, lineHeight = (35 * scale).sp)
+            ThemeLook.Minimal -> baseStyle.copy(fontWeight = FontWeight.Medium, fontSize = (27 * scale).sp, lineHeight = (37 * scale).sp)
+            ThemeLook.Spotlight, ThemeLook.Hdr, ThemeLook.Light -> baseStyle.copy(fontWeight = FontWeight.ExtraBold,
+                fontSize = (30 * scale).sp, lineHeight = (39 * scale).sp)
+            else -> baseStyle.copy(fontWeight = FontWeight.Bold, fontSize = (28 * scale).sp, lineHeight = (37 * scale).sp)
+        }
     }
+    val inactiveMainStyle = if (compact) {
+        mainStyle.copy(
+            fontSize = (15.5f * scale).sp,
+            lineHeight = (21 * scale).sp,
+            fontWeight = FontWeight.Medium,
+        )
+    } else mainStyle
     val activeStyle = if (theme.look == ThemeLook.Hdr)
         mainStyle.copy(shadow = Shadow(colors.primary.copy(alpha = .64f), blurRadius = 14f)) else mainStyle
     val inactive = if (theme.look == ThemeLook.Spotlight) colors.onSurfaceVariant.copy(alpha = .70f) else colors.onSurfaceVariant
-    val romanStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = (15 * scale).sp, lineHeight = (22 * scale).sp)
-    val translationStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = (17 * scale).sp, lineHeight = (25 * scale).sp)
+    val romanStyle = MaterialTheme.typography.bodyLarge.copy(
+        fontSize = ((if (compact) 11.5f else 15f) * scale).sp,
+        lineHeight = ((if (compact) 15.5f else 22f) * scale).sp,
+    )
+    val translationStyle = MaterialTheme.typography.bodyLarge.copy(
+        fontSize = ((if (compact) 13f else 17f) * scale).sp,
+        lineHeight = ((if (compact) 17.5f else 25f) * scale).sp,
+    )
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        LazyColumn(state = list, contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = if (synced) maxHeight * .55f else 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(
+            state = list,
+            contentPadding = PaddingValues(
+                start = if (compact) 10.dp else 14.dp,
+                end = if (compact) 10.dp else 14.dp,
+                top = if (centerActive) maxHeight * .36f else if (compact) 6.dp else 12.dp,
+                bottom = if (synced) maxHeight * (if (centerActive) .46f else if (compact) .46f else .55f) else 16.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 10.dp),
+        ) {
             itemsIndexed(lines, key = { i, _ -> i }) { i, line ->
                 val active = i == index
                 val nextStart = lines.getOrNull(i + 1)?.start
                 val end = line.end ?: nextStart ?: duration.coerceAtLeast(line.start + 5000)
-                val shape = RoundedCornerShape(if (theme.look == ThemeLook.Terminal) 6.dp else 18.dp)
+                val shape = RoundedCornerShape(if (theme.look == ThemeLook.Terminal) 6.dp else if (compact) 14.dp else 18.dp)
                 val activePlate = when (theme.look) {
                     ThemeLook.Minimal -> Modifier
                     ThemeLook.Spotlight -> Modifier.background(colors.surface.copy(alpha = .68f))
@@ -150,16 +189,21 @@ internal fun TimedLyricList(
                     ))).border(1.dp, colors.outlineVariant, shape)
                 }
                 val isRightDuet = line.voice.equals("v2", ignoreCase = true)
+                val isCenteredRow = centerActive && !isRightDuet
+                val alignText = if (isCenteredRow) TextAlign.Center else TextAlign.Unspecified
                 val isBg = line.background
-                val effMainStyle = if (isBg) {
-                    (if (active) activeStyle else mainStyle).copy(
-                        fontSize = ((if (active) activeStyle else mainStyle).fontSize.value * 0.78f).sp,
-                        lineHeight = ((if (active) activeStyle else mainStyle).lineHeight.value * 0.80f).sp,
+                val baseForRow = if (active) activeStyle else inactiveMainStyle
+                val effMainStyle = (if (isBg) {
+                    baseForRow.copy(
+                        fontSize = (baseForRow.fontSize.value * 0.78f).sp,
+                        lineHeight = (baseForRow.lineHeight.value * 0.80f).sp,
                         fontWeight = FontWeight.Medium,
                     )
-                } else if (active) activeStyle else mainStyle
+                } else baseForRow).copy(textAlign = alignText)
+                val effRomanStyle = romanStyle.copy(textAlign = alignText)
+                val effTranslationStyle = translationStyle.copy(textAlign = alignText)
                 val lineScale by animateFloatAsState(
-                    targetValue = if (!synced || active) 1.028f else 0.985f,
+                    targetValue = if (!synced || active) (if (compact) 1.015f else 1.028f) else 0.985f,
                     animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
                     label = "lyric_line_scale",
                 )
@@ -173,25 +217,36 @@ internal fun TimedLyricList(
                         scaleX = lineScale
                         scaleY = lineScale
                         alpha = lineAlpha
-                        transformOrigin = TransformOrigin(if (isRightDuet) 1f else 0f, 0.5f)
+                        transformOrigin = TransformOrigin(when { isRightDuet -> 1f; isCenteredRow -> 0.5f; else -> 0f }, 0.5f)
                     }
                     .clip(shape)
                     .then(if (active) activePlate else Modifier)
                     .semantics { if (active) selected = true }
                     .then(if (synced && tapToSeek) Modifier.clickable { onSeek(line.start.coerceAtLeast(0)) } else Modifier)
-                    .padding(horizontal = 15.dp, vertical = if (isBg) 6.dp else 12.dp),
-                    horizontalAlignment = if (isRightDuet) Alignment.End else Alignment.Start,
-                    verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    .padding(
+                        horizontal = if (compact) 12.dp else 15.dp,
+                        vertical = when {
+                            isBg -> if (compact) 4.dp else 6.dp
+                            compact -> 7.dp
+                            else -> 12.dp
+                        },
+                    ),
+                    horizontalAlignment = when {
+                        isRightDuet -> Alignment.End
+                        isCenteredRow -> Alignment.CenterHorizontally
+                        else -> Alignment.Start
+                    },
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 5.dp)) {
                     SweepLyric(line.text.ifBlank { "♪" }, effMainStyle, active,
                         if (animateSweep) line.words else emptyList(), end, clock,
                         if (synced) inactive.copy(alpha = if (isBg) 0.55f else inactive.alpha) else colors.onSurface,
                         if (active && theme.look == ThemeLook.Terminal) colors.primary else colors.onSurface.copy(alpha = if (isBg) 0.78f else 1f), highlight)
                     if (showRoman) (line.romanization?.takeIf(String::isNotBlank) ?: readings[i])?.let {
-                        SweepLyric(it, romanStyle, active, if (animateSweep && !line.romanization.isNullOrBlank()) line.romanizationWords else emptyList(), end, clock,
+                        SweepLyric(it, effRomanStyle, active, if (animateSweep && !line.romanization.isNullOrBlank()) line.romanizationWords else emptyList(), end, clock,
                             colors.onSurfaceVariant.copy(alpha = .82f), colors.secondary, highlight)
                     }
                     if (showTranslation) line.translation?.takeIf(String::isNotBlank)?.let {
-                        SweepLyric(it, translationStyle, active, if (animateSweep) line.translationWords else emptyList(), end, clock,
+                        SweepLyric(it, effTranslationStyle, active, if (animateSweep) line.translationWords else emptyList(), end, clock,
                             colors.onSurfaceVariant, colors.onSurface, highlight)
                     }
                 }

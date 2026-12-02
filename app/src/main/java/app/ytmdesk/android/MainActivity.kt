@@ -169,11 +169,70 @@ private val Panel @Composable get() = MaterialTheme.colorScheme.surface
 private val Ink @Composable get() = MaterialTheme.colorScheme.onSurface
 private val Muted @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
 
+private data class WidgetRouteRequest(
+    val nonce: Int,
+    val action: String,
+    val tab: String = "",
+    val collectionId: String = "",
+    val collectionTitle: String = "",
+    val collectionSubtitle: String = "",
+    val collectionArtwork: String = "",
+)
+
 class MainActivity : FragmentActivity() {
     private var openPlayerRequest by mutableIntStateOf(0)
+    private var widgetRouteRequest by mutableStateOf<WidgetRouteRequest?>(null)
+    private var widgetRouteSeq = 0
     private var verifiedBetter by mutableIntStateOf(0)
     private val betterLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) verifiedBetter++
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        if (intent == null) return
+        when (intent.action) {
+            ACTION_OPEN_PLAYER -> openPlayerRequest++
+            ACTION_OPEN_THEATER -> {
+                widgetRouteRequest = WidgetRouteRequest(++widgetRouteSeq, ACTION_OPEN_THEATER)
+            }
+            ACTION_OPEN_TAB -> {
+                val targetTab = intent.getStringExtra(EXTRA_DESK_TAB).orEmpty()
+                if (targetTab.isNotBlank()) {
+                    widgetRouteRequest = WidgetRouteRequest(++widgetRouteSeq, ACTION_OPEN_TAB, tab = targetTab)
+                }
+            }
+            ACTION_OPEN_COLLECTION -> {
+                val cid = intent.getStringExtra(EXTRA_COLLECTION_ID).orEmpty()
+                if (cid.isNotBlank()) {
+                    widgetRouteRequest = WidgetRouteRequest(
+                        nonce = ++widgetRouteSeq,
+                        action = ACTION_OPEN_COLLECTION,
+                        collectionId = cid,
+                        collectionTitle = intent.getStringExtra(EXTRA_COLLECTION_TITLE).orEmpty().ifBlank { cid },
+                        collectionSubtitle = intent.getStringExtra(EXTRA_COLLECTION_SUBTITLE).orEmpty(),
+                        collectionArtwork = intent.getStringExtra(EXTRA_COLLECTION_ARTWORK).orEmpty(),
+                    )
+                }
+            }
+            ACTION_RECOGNIZE_MUSIC -> {
+                val launched = runCatching {
+                    startActivity(
+                        Intent("com.google.android.googlequicksearchbox.MUSIC_SEARCH")
+                            .setPackage("com.google.android.googlequicksearchbox"),
+                    )
+                    true
+                }.getOrDefault(false)
+                if (!launched) {
+                    widgetRouteRequest = WidgetRouteRequest(++widgetRouteSeq, ACTION_RECOGNIZE_MUSIC, tab = "search")
+                }
+            }
+            else -> {
+                val fallbackTab = intent.getStringExtra(EXTRA_DESK_TAB).orEmpty()
+                if (fallbackTab.isNotBlank()) {
+                    widgetRouteRequest = WidgetRouteRequest(++widgetRouteSeq, ACTION_OPEN_TAB, tab = fallbackTab)
+                }
+            }
+        }
     }
 
     override fun onPostResume() {
@@ -216,7 +275,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null && intent?.action == ACTION_OPEN_PLAYER) openPlayerRequest++
+        if (savedInstanceState == null) handleLaunchIntent(intent)
         enableEdgeToEdge()
         setContent {
             val prefs = remember { getSharedPreferences("appearance", MODE_PRIVATE) }
@@ -252,7 +311,8 @@ class MainActivity : FragmentActivity() {
                         DeskApp(theme = theme, setTheme = { theme = it; prefs.edit().putString("theme", it.id).apply() },
                             verifiedBetter = verifiedBetter, verifyBetter = ::openBetterVerification,
                             language = language, selectLanguage = { language = it; it.save(this) },
-                            authorizeDiscord = ::authorizeDiscord, openPlayerRequest = openPlayerRequest)
+                            authorizeDiscord = ::authorizeDiscord, openPlayerRequest = openPlayerRequest,
+                            widgetRouteRequest = widgetRouteRequest)
                     }
                 }
             }
@@ -262,18 +322,27 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.action == ACTION_OPEN_PLAYER) openPlayerRequest++
+        handleLaunchIntent(intent)
     }
 
     companion object {
         internal const val ACTION_OPEN_PLAYER = "app.ytmdesk.android.rewrite.OPEN_PLAYER"
+        internal const val ACTION_OPEN_THEATER = "app.ytmdesk.android.rewrite.OPEN_THEATER"
+        internal const val ACTION_OPEN_TAB = "app.ytmdesk.android.rewrite.OPEN_TAB"
+        internal const val ACTION_OPEN_COLLECTION = "app.ytmdesk.android.rewrite.OPEN_COLLECTION"
+        internal const val ACTION_RECOGNIZE_MUSIC = "app.ytmdesk.android.rewrite.RECOGNIZE_MUSIC"
+        internal const val EXTRA_DESK_TAB = "desk_tab"
+        internal const val EXTRA_COLLECTION_ID = "collection_id"
+        internal const val EXTRA_COLLECTION_TITLE = "collection_title"
+        internal const val EXTRA_COLLECTION_SUBTITLE = "collection_subtitle"
+        internal const val EXTRA_COLLECTION_ARTWORK = "collection_artwork"
     }
 }
 
 @Composable
 private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: DeskLanguage,
     selectLanguage: (DeskLanguage) -> Unit, authorizeDiscord: () -> Unit,
-    openPlayerRequest: Int, verifiedBetter: Int, verifyBetter: () -> Unit, vm: DeskViewModel = viewModel()) {
+    openPlayerRequest: Int, widgetRouteRequest: WidgetRouteRequest?, verifiedBetter: Int, verifyBetter: () -> Unit, vm: DeskViewModel = viewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     val devices by vm.devices.collectAsStateWithLifecycle()
     val appOptions by vm.preferences.state.collectAsStateWithLifecycle()
@@ -429,6 +498,71 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
         if (label == "队列") vm.refreshRemoteQueue()
     }
     var theaterMode by rememberSaveable { mutableStateOf(false) }
+    var searchFocusNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(widgetRouteRequest?.nonce) {
+        val req = widgetRouteRequest ?: return@LaunchedEffect
+        settings = false
+        accountMenu = false
+        when (req.action) {
+            MainActivity.ACTION_OPEN_THEATER -> {
+                if (tab == "设备" || tab == "音乐库") tab = "首页"
+                collectionTrail = emptyList()
+                library = false
+                lyricsPage = false
+                expanded = true
+                if (state.current != null) theaterMode = true
+            }
+            MainActivity.ACTION_OPEN_TAB -> {
+                theaterMode = false
+                expanded = false
+                when (req.tab) {
+                    "library" -> selectTab("音乐库")
+                    "search" -> {
+                        selectTab("首页")
+                        searchFocusNonce++
+                    }
+                    "queue" -> selectTab("队列")
+                    "recent" -> selectTab("最近")
+                }
+            }
+            MainActivity.ACTION_RECOGNIZE_MUSIC -> {
+                theaterMode = false
+                expanded = false
+                selectTab("首页")
+                searchFocusNonce++
+            }
+            MainActivity.ACTION_OPEN_COLLECTION -> {
+                theaterMode = false
+                expanded = false
+                val col = MusicCollection(
+                    id = req.collectionId,
+                    title = req.collectionTitle,
+                    subtitle = req.collectionSubtitle,
+                    artwork = req.collectionArtwork,
+                )
+                tab = "音乐库"
+                library = true
+                collectionTrail = listOf(col)
+                vm.playCollectionTracks(col)
+            }
+        }
+    }
+    val autoUpdater = remember(context) { AppUpdateChecker(context.applicationContext) }
+    val autoUpdateScope = rememberCoroutineScope()
+    var availableUpdate by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+    var autoUpdateInstalling by remember { mutableStateOf(false) }
+    LaunchedEffect(appOptions.includeBetaUpdates) {
+        delay(3_500L)
+        while (true) {
+            runCatching { autoUpdater.checkForUpdates(appOptions.includeBetaUpdates) }
+                .onSuccess { info ->
+                    if (info != null && !autoUpdater.isSkipped(info.versionTag)) {
+                        availableUpdate = info
+                    }
+                }
+            delay(4L * 60L * 60L * 1000L)
+        }
+    }
     BackHandler(theaterMode || expanded || library || collection != null || (onHome && query.isNotEmpty())) {
         when {
             theaterMode -> theaterMode = false
@@ -453,19 +587,29 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
     val window = DeskWindowLayout.forSize(maxWidth.value, maxHeight.value)
     val compactLandscape = window.sideNavigation && maxHeight < 480.dp
     Row(Modifier.fillMaxSize()) {
-    if (window.sideNavigation) {
-        DeskNavigation(tab, ::selectTab, vertical = true, modifier = Modifier.width(DeskWindowLayout.NAV_WIDTH.dp).fillMaxHeight())
+    if (window.sideNavigation && !(expanded && compactLandscape)) {
+        DeskNavigation(
+            tab,
+            ::selectTab,
+            vertical = true,
+            compactRail = window.compactNav,
+            modifier = Modifier.width(window.navWidth.dp).fillMaxHeight(),
+        )
     }
     Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
     Column(Modifier.widthIn(max = DeskWindowLayout.MAX_CONTENT_WIDTH.dp).fillMaxSize()) {
-        if (collection == null || expanded) Row(Modifier.fillMaxWidth().padding(horizontal = if (compactLandscape) 14.dp else 20.dp, vertical = if (compactLandscape) 2.dp else if (onHome || expanded) 8.dp else 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (collection == null || expanded) Row(Modifier.fillMaxWidth().padding(horizontal = if (compactLandscape) 12.dp else 20.dp, vertical = if (compactLandscape) 0.dp else if (onHome || expanded) 8.dp else 16.dp), verticalAlignment = Alignment.CenterVertically) {
             if (expanded) PlayerButton(Glyph.Down, "收起播放页", Ink) { expanded = false }
             Column(Modifier.weight(1f)) {
-                Text(if (expanded) "正在播放" else tab, fontSize = if (expanded || compactLandscape) 18.sp else 30.sp, fontWeight = FontWeight.Bold)
+                Text(if (expanded) "正在播放" else tab, fontSize = if (expanded || compactLandscape) 17.sp else 30.sp, fontWeight = FontWeight.Bold)
             }
             if (expanded) {
                 if (state.current != null) {
-                    TextButton(onClick = { theaterMode = true }) { Text("剧院模式", fontSize = 13.sp) }
+                    FilledTonalButton(
+                        onClick = { theaterMode = true },
+                        modifier = Modifier.padding(end = 4.dp).height(if (compactLandscape) 32.dp else 36.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    ) { Text("剧院模式", fontSize = 12.sp) }
                 }
                 PlayerButton(Glyph.More, "播放设置", Ink) { settings = true }
             }
@@ -737,11 +881,25 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
             }
         } else if (route == "expanded" && state.current != null) {
             if (window.sideNavigation) {
-                Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    NowPlaying(state, vm, theme, Modifier.weight(.44f).fillMaxHeight(), sideBySide = true)
+                Row(
+                    Modifier.weight(1f).fillMaxWidth().padding(
+                        horizontal = if (compactLandscape) 10.dp else 12.dp,
+                        vertical = if (compactLandscape) 2.dp else 8.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(if (compactLandscape) 10.dp else 12.dp),
+                ) {
+                    NowPlaying(state, vm, theme, Modifier.weight(if (compactLandscape) .42f else .44f).fillMaxHeight(), sideBySide = true)
                     VerticalDivider(Modifier.fillMaxHeight(), color = colors.outlineVariant)
-                    LyricsPage(state, devices, vm, theme, Modifier.weight(.56f).fillMaxHeight(), verifyBetter)
+                    LyricsPage(
+                        state,
+                        devices,
+                        vm,
+                        theme,
+                        Modifier.weight(if (compactLandscape) .58f else .56f).fillMaxHeight(),
+                        verifyBetter,
+                        sideBySide = true,
+                        compactLandscape = compactLandscape,
+                    )
                 }
             } else {
                 MediaPageTabs(lyricsPage) { lyricsPage = it }
@@ -766,20 +924,20 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
         } else if (route.startsWith("library:")) {
             LibraryBrowser(vm, state, collection, openCollection, Modifier.weight(1f), libraryCategory,
                 close = { if (collection != null) collectionTrail = collectionTrail.dropLast(1) else { library = false; if (tab == "音乐库") tab = "首页" } },
-                signIn = { accountMenu = true }, columns = window.collectionColumns)
+                signIn = { accountMenu = true }, columns = window.collectionColumns, compact = compactLandscape)
         } else if (route == "tab:explore") {
             ExploreBrowser(vm, exploreSection, { exploreSection = it }, play = { track, _ ->
                 if (state.ready && (!devices.busy || devices.selectingTrack)) vm.playRelated(track)
-            }, open = openCollection, modifier = Modifier.weight(1f))
+            }, open = openCollection, modifier = Modifier.weight(1f), compact = compactLandscape)
         } else {
-            if (onHome) HomeSearchBar(query, edit = { query = it.take(160) }, clear = ::resetSearch, suggest = vm::searchSuggestions, submit = { term ->
+            if (onHome) HomeSearchBar(query, edit = { query = it.take(160) }, clear = ::resetSearch, suggest = vm::searchSuggestions, autoFocusNonce = searchFocusNonce, compact = compactLandscape, submit = { term ->
                 query = term
                 submittedQuery = term
                 searchSection = SearchSection.All
                 vm.search(term, searchSection)
             })
             if (onHome) submittedQuery?.let { term ->
-                CatalogFilters(SearchSection.entries, searchSection, SearchSection::title) { selected ->
+                CatalogFilters(SearchSection.entries, searchSection, SearchSection::title, compact = compactLandscape) { selected ->
                     if (selected != searchSection) {
                         searchSection = selected
                         vm.search(term, selected)
@@ -796,11 +954,17 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                 } else Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(20.dp))
             }
             if (tab == "队列" && devices.connected != null) TextButton(onClick = vm::refreshRemoteQueue, enabled = !devices.busy) { Text("刷新电脑队列") }
-            if (tab == "最近") LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { FilterChip(!downloads, onClick = { downloads = false }, label = { Text("本机记录", maxLines = 1) }) }
-                item { FilterChip(downloads, onClick = { downloads = true }, label = { Text("离线音乐", maxLines = 1) }) }
-                item { FilterChip(false, onClick = { libraryCategory = LibraryCategory.Local; library = true }, label = { Text("本地音乐", maxLines = 1) }) }
-                item { FilterChip(false, onClick = { libraryCategory = LibraryCategory.History; library = true }, label = { Text("账号记录", maxLines = 1) }) }
+            if (tab == "最近") LazyRow(
+                Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = if (compactLandscape) 12.dp else 20.dp, vertical = if (compactLandscape) 2.dp else 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compactLandscape) 6.dp else 8.dp),
+            ) {
+                val recentChipMod = if (compactLandscape) Modifier.height(30.dp) else Modifier
+                val recentChipFs = if (compactLandscape) 12.sp else 13.sp
+                item { FilterChip(!downloads, onClick = { downloads = false }, modifier = recentChipMod, label = { Text("本机记录", maxLines = 1, fontSize = recentChipFs) }) }
+                item { FilterChip(downloads, onClick = { downloads = true }, modifier = recentChipMod, label = { Text("离线音乐", maxLines = 1, fontSize = recentChipFs) }) }
+                item { FilterChip(false, onClick = { libraryCategory = LibraryCategory.Local; library = true }, modifier = recentChipMod, label = { Text("本地音乐", maxLines = 1, fontSize = recentChipFs) }) }
+                item { FilterChip(false, onClick = { libraryCategory = LibraryCategory.History; library = true }, modifier = recentChipMod, label = { Text("账号记录", maxLines = 1, fontSize = recentChipFs) }) }
             }
             if (tab == "最近" && downloads) state.offlineNotice?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = Muted) }
             if (tab == "最近" && downloads && state.downloads.size > 1) {
@@ -809,10 +973,18 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
             }
             val rawShelves = if (onHome && submittedQuery == null) rawHomeShelves else emptyList()
             val homeShelves = if (onHome && submittedQuery == null) orderedHomeShelves else emptyList()
-            val homeCardWidth = when (appOptions.homeCardSize) {
-                "small" -> 116
-                "large" -> 176
-                else -> 144
+            val homeCardWidth = if (compactLandscape) {
+                when (appOptions.homeCardSize) {
+                    "small" -> 96
+                    "large" -> 124
+                    else -> 108
+                }
+            } else {
+                when (appOptions.homeCardSize) {
+                    "small" -> 116
+                    "large" -> 176
+                    else -> 144
+                }
             }
             if (onHome && submittedQuery == null) {
                 val message = when {
@@ -833,7 +1005,15 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
             val jumpOptions by vm.preferences.state.collectAsStateWithLifecycle()
             key(tab, submittedQuery, searchSection) {
                 Box(Modifier.weight(1f)) {
-                LazyColumn(Modifier.fillMaxSize(), state = queueListState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(if (onHome) 12.dp else 6.dp)) {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    state = queueListState,
+                    contentPadding = PaddingValues(
+                        horizontal = if (compactLandscape) 12.dp else 16.dp,
+                        vertical = if (compactLandscape) 6.dp else 16.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(if (compactLandscape) 6.dp else if (onHome) 12.dp else 6.dp),
+                ) {
                     if (onHome && submittedQuery == null && appOptions.pinnedShortcuts.isNotEmpty()) {
                         item("pinned-shortcuts") {
                             val allCols = remember(collections, rawShelves) {
@@ -842,13 +1022,17 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                             val allTracks = remember(state.recent, state.downloads, rawShelves) {
                                 (state.recent + state.downloads + rawShelves.flatMap { it.tracks }).associateBy { it.id }
                             }
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(if (compactLandscape) 4.dp else 8.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    BrowseSectionTitle("已置顶")
+                                    BrowseSectionTitle("已置顶", compact = compactLandscape)
                                     Spacer(Modifier.weight(1f))
-                                    TextButton(onClick = { editHomeOpen = true }) { Text("管理置顶", fontSize = 12.sp) }
+                                    TextButton(
+                                        onClick = { editHomeOpen = true },
+                                        modifier = if (compactLandscape) Modifier.height(28.dp) else Modifier,
+                                        contentPadding = if (compactLandscape) PaddingValues(horizontal = 8.dp, vertical = 0.dp) else ButtonDefaults.TextButtonContentPadding,
+                                    ) { Text("管理置顶", fontSize = 12.sp) }
                                 }
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(if (compactLandscape) 8.dp else 10.dp)) {
                                     items(appOptions.pinnedShortcuts, key = { "pin:$it" }) { entry ->
                                         val parts = entry.split('|')
                                         val pinId = parts.getOrElse(0) { entry }
@@ -857,14 +1041,14 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                                         val pinTitle = parts.getOrElse(1) { "" }.ifBlank { rawId }
                                         val pinSub = parts.getOrElse(2) { "" }.ifBlank { if (isTrackPin) "歌曲" else "固定入口" }
                                         val pinArt = parts.getOrElse(3) { "" }
-                                        val tileShape = RoundedCornerShape(14.dp)
+                                        val tileShape = RoundedCornerShape(if (compactLandscape) 11.dp else 14.dp)
                                         @OptIn(ExperimentalFoundationApi::class)
                                         Surface(
                                             shape = tileShape,
                                             color = colors.surface.copy(alpha = 0.85f),
                                             border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.25f)),
                                             modifier = Modifier
-                                                .width(172.dp)
+                                                .width(if (compactLandscape) 152.dp else 172.dp)
                                                 .clip(tileShape)
                                                 .combinedClickable(
                                                     onClick = {
@@ -894,24 +1078,24 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                                                 ),
                                         ) {
                                             Row(
-                                                Modifier.padding(8.dp),
+                                                Modifier.padding(if (compactLandscape) 6.dp else 8.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(if (compactLandscape) 8.dp else 10.dp),
                                             ) {
                                                 Box(
-                                                    Modifier.size(44.dp).clip(RoundedCornerShape(10.dp))
+                                                    Modifier.size(if (compactLandscape) 34.dp else 44.dp).clip(RoundedCornerShape(if (compactLandscape) 8.dp else 10.dp))
                                                         .background(colors.surfaceVariant),
                                                     contentAlignment = Alignment.Center,
                                                 ) {
                                                     if (pinArt.startsWith("http")) {
                                                         AsyncImage(pinArt, contentDescription = null, modifier = Modifier.matchParentSize(), contentScale = ContentScale.Crop)
                                                     } else {
-                                                        PlayerIcon(if (isTrackPin) Glyph.Play else Glyph.Library, null, Accent, 20)
+                                                        PlayerIcon(if (isTrackPin) Glyph.Play else Glyph.Library, null, Accent, if (compactLandscape) 17 else 20)
                                                     }
                                                 }
-                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    RawText(pinTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    RawText(pinSub, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                    RawText(pinTitle, fontWeight = FontWeight.SemiBold, fontSize = if (compactLandscape) 12.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    RawText(pinSub, color = Muted, fontSize = if (compactLandscape) 10.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
                                             }
                                         }
@@ -919,16 +1103,16 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                                     item("pin-add-more") {
                                         Surface(
                                             onClick = { editHomeOpen = true },
-                                            shape = RoundedCornerShape(14.dp),
+                                            shape = RoundedCornerShape(if (compactLandscape) 11.dp else 14.dp),
                                             color = colors.surfaceVariant.copy(alpha = 0.55f),
-                                            modifier = Modifier.height(60.dp),
+                                            modifier = Modifier.height(if (compactLandscape) 46.dp else 60.dp),
                                         ) {
                                             Row(
-                                                Modifier.padding(horizontal = 14.dp),
+                                                Modifier.padding(horizontal = if (compactLandscape) 10.dp else 14.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
-                                                PlayerIcon(Glyph.Follow, null, Accent, 18)
+                                                PlayerIcon(Glyph.Follow, null, Accent, 16)
                                                 Text("添加置顶", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                             }
                                         }
@@ -938,30 +1122,34 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                         }
                     } else if (onHome && submittedQuery == null && rawShelves.isNotEmpty()) {
                         item("home-shortcuts-empty") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(if (compactLandscape) 4.dp else 8.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    BrowseSectionTitle("已置顶")
+                                    BrowseSectionTitle("已置顶", compact = compactLandscape)
                                     Spacer(Modifier.weight(1f))
-                                    TextButton(onClick = { editHomeOpen = true }) { Text("编辑首页布局", fontSize = 12.sp) }
+                                    TextButton(
+                                        onClick = { editHomeOpen = true },
+                                        modifier = if (compactLandscape) Modifier.height(28.dp) else Modifier,
+                                        contentPadding = if (compactLandscape) PaddingValues(horizontal = 8.dp, vertical = 0.dp) else ButtonDefaults.TextButtonContentPadding,
+                                    ) { Text("编辑首页布局", fontSize = 12.sp) }
                                 }
                                 Surface(
                                     onClick = { editHomeOpen = true },
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(if (compactLandscape) 12.dp else 16.dp),
                                     color = colors.surface.copy(alpha = 0.65f),
                                     border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.25f)),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    Row(Modifier.padding(horizontal = if (compactLandscape) 10.dp else 14.dp, vertical = if (compactLandscape) 8.dp else 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Box(Modifier.size(if (compactLandscape) 32.dp else 40.dp).clip(RoundedCornerShape(10.dp))
                                             .background(colors.primary.copy(alpha = 0.16f)),
                                             contentAlignment = Alignment.Center) {
-                                            PlayerIcon(Glyph.Follow, null, colors.primary, 20)
+                                            PlayerIcon(Glyph.Follow, null, colors.primary, if (compactLandscape) 16 else 20)
                                         }
-                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text("新增置顶捷径", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                            Text("将常听的歌曲、歌单或专辑置顶到首页，点击即可直达。", color = Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                            Text("新增置顶捷径", fontWeight = FontWeight.SemiBold, fontSize = if (compactLandscape) 13.sp else 14.sp)
+                                            if (!compactLandscape) Text("将常听的歌曲、歌单或专辑置顶到首页，点击即可直达。", color = Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                 }
@@ -971,13 +1159,13 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                     itemsIndexed(homeShelves, key = { index, shelf -> "recommendation:$index:${shelf.title}" }) { _, shelf ->
                         HomeRecommendationShelf(shelf, play = { track, _ ->
                             if (state.ready && (!devices.busy || devices.selectingTrack)) vm.playRelated(track)
-                        }, open = openCollection, cardWidthDp = homeCardWidth)
+                        }, open = openCollection, cardWidthDp = homeCardWidth, compact = compactLandscape)
                     }
                     if (visibleCollections.isNotEmpty()) item("collection-shelf") {
-                        CollectionShelf(visibleCollections, if (submittedQuery == null) "专辑与歌单" else "匹配的内容", openCollection, cardWidthDp = homeCardWidth)
+                        CollectionShelf(visibleCollections, if (submittedQuery == null) "专辑与歌单" else "匹配的内容", openCollection, cardWidthDp = homeCardWidth, compact = compactLandscape)
                     }
                     if (onHome && tracks.isNotEmpty()) item("songs-heading") {
-                        BrowseSectionTitle(if (submittedQuery == null) "推荐歌曲" else "匹配的歌曲")
+                        BrowseSectionTitle(if (submittedQuery == null) "推荐歌曲" else "匹配的歌曲", compact = compactLandscape)
                     }
                     if (tracks.isEmpty() && !state.loading && homeShelves.isEmpty() && visibleCollections.isEmpty() && (!onHome || state.error == null)) item {
                         Column(Modifier.padding(16.dp)) {
@@ -1062,12 +1250,30 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                             ctxController.openTrack(track, state.index.takeIf { it >= 0 && !devices.connected.let { c -> c != null } })
                         },
                     )) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Cover(track, Modifier.size(44.dp), corner = 10)
-                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            RawText(track.title, color = MaterialTheme.colorScheme.onSurface, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                            RawText(state.playbackMessage?.let(strings::invoke) ?: track.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(
+                        Modifier.padding(
+                            horizontal = if (compactLandscape) 10.dp else 12.dp,
+                            vertical = if (compactLandscape) 4.dp else 8.dp,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Cover(track, Modifier.size(if (compactLandscape) 34.dp else 44.dp), corner = if (compactLandscape) 8 else 10)
+                        Column(Modifier.weight(1f).padding(horizontal = if (compactLandscape) 10.dp else 12.dp)) {
+                            RawText(
+                                track.title,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = if (compactLandscape) 13.sp else 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            RawText(
+                                state.playbackMessage?.let(strings::invoke) ?: track.artist,
+                                color = Muted,
+                                fontSize = if (compactLandscape) 11.sp else 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         PlayerButton(if (state.playing) Glyph.Pause else Glyph.Play, if (state.playing) "暂停" else "播放", Ink, !devices.busy, onClick = vm::toggle)
                     }
@@ -1095,6 +1301,62 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
             vm = vm,
             theme = theme,
             onClose = { theaterMode = false },
+        )
+    }
+    availableUpdate?.let { info ->
+        val uriHandler = LocalUriHandler.current
+        AlertDialog(
+            onDismissRequest = { if (!autoUpdateInstalling) availableUpdate = null },
+            title = {
+                RawText(
+                    strings("发现新版本") + " ${info.versionTag}" + if (info.isPrerelease) " (Beta)" else "",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                )
+            },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RawText("v${autoUpdater.currentVersion()} → ${info.versionTag}", fontSize = 12.sp, color = Accent)
+                    RawText(info.changelog.ifBlank { strings("包含新功能与问题修复。") }, fontSize = 13.sp)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        enabled = !autoUpdateInstalling,
+                        onClick = {
+                            autoUpdater.skipVersion(info.versionTag)
+                            availableUpdate = null
+                        },
+                    ) { Text("跳过此版本") }
+                    TextButton(
+                        enabled = !autoUpdateInstalling,
+                        onClick = { availableUpdate = null },
+                    ) { Text("稍后") }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !autoUpdateInstalling,
+                    onClick = {
+                        val apk = info.apkDownloadUrl
+                        if (apk != null) {
+                            autoUpdateInstalling = true
+                            autoUpdateScope.launch {
+                                runCatching { autoUpdater.downloadAndInstall(apk) }
+                                    .onFailure {
+                                        android.widget.Toast.makeText(context, it.message ?: strings("下载失败"), android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                autoUpdateInstalling = false
+                                availableUpdate = null
+                            }
+                        } else {
+                            runCatching { uriHandler.openUri(info.htmlUrl) }
+                            availableUpdate = null
+                        }
+                    },
+                ) { Text(if (autoUpdateInstalling) "正在下载 APK…" else if (info.apkDownloadUrl != null) "下载并安装" else "打开发布页") }
+            },
         )
     }
     if (showListenTogether) {
@@ -1327,15 +1589,27 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
 }
 
 @Composable
-private fun DeskNavigation(active: String, choose: (String) -> Unit, vertical: Boolean, modifier: Modifier) {
+private fun DeskNavigation(
+    active: String,
+    choose: (String) -> Unit,
+    vertical: Boolean,
+    modifier: Modifier,
+    compactRail: Boolean = false,
+) {
     val colors = MaterialTheme.colorScheme
     val items = listOf("首页" to Glyph.Home, "探索" to Glyph.Search, "音乐库" to Glyph.Library, "最近" to Glyph.History,
         "队列" to Glyph.Queue, "设备" to Glyph.Device)
     val frame = RoundedCornerShape(17.dp)
     if (vertical) {
-        Column(modifier.padding(horizontal = 10.dp, vertical = 8.dp).clip(frame)
-            .background(colors.surface.copy(alpha = .8f)).verticalScroll(rememberScrollState()).padding(6.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(
+            modifier.padding(horizontal = if (compactRail) 6.dp else 10.dp, vertical = if (compactRail) 6.dp else 8.dp)
+                .clip(frame)
+                .background(colors.surface.copy(alpha = .8f))
+                .verticalScroll(rememberScrollState())
+                .padding(if (compactRail) 4.dp else 6.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compactRail) 2.dp else 3.dp),
+            horizontalAlignment = if (compactRail) Alignment.CenterHorizontally else Alignment.Start,
+        ) {
             items.forEach { (label, icon) ->
                 val selected = active == label
                 val color by animateColorAsState(if (selected) Accent else Muted, tween(200), label = "nav_v_color")
@@ -1345,15 +1619,31 @@ private fun DeskNavigation(active: String, choose: (String) -> Unit, vertical: B
                     spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
                     label = "nav_v_scale",
                 )
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                    .background(bg)
-                    .selectable(selected, role = Role.Tab, onClick = { choose(label) })
-                    .heightIn(min = 48.dp).padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }) {
-                        PlayerIcon(icon, null, color, 20)
+                if (compactRail) {
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .background(bg)
+                            .selectable(selected, role = Role.Tab, onClick = { choose(label) })
+                            .padding(vertical = 7.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Box(Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }) {
+                            PlayerIcon(icon, null, color, 18)
+                        }
+                        Text(label, color = color, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Text(label, color = color, fontSize = 14.sp)
+                } else {
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(bg)
+                        .selectable(selected, role = Role.Tab, onClick = { choose(label) })
+                        .heightIn(min = 48.dp).padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }) {
+                            PlayerIcon(icon, null, color, 20)
+                        }
+                        Text(label, color = color, fontSize = 14.sp)
+                    }
                 }
             }
         }
@@ -1426,9 +1716,13 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
     val update = vm.preferences::update
     Dialog(onDismissRequest = { if (section.isNotEmpty()) section = "" else close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = Background) {
-            Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
+            BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
+            val compactSet = maxWidth > maxHeight && maxHeight < 480.dp
             Column(Modifier.widthIn(max = 840.dp).fillMaxSize()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = if (compactSet) 2.dp else 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     PlayerButton(Glyph.Back, if (section.isNotEmpty()) "返回设置" else "关闭设置", Ink) {
                         if (section.isNotEmpty()) section = "" else close()
                     }
@@ -1448,7 +1742,7 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                     ) { titleSection ->
                         Text(
                             if (titleSection.isEmpty()) "设置" else if (titleSection == "播放") "播放设置" else titleSection,
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = if (compactSet) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                         )
                     }
@@ -2353,9 +2647,15 @@ private fun NowPlaying(state: DeskState, vm: DeskViewModel, theme: DeskTheme, mo
     } else 1f
     val isExpressive = options.playerStyle == "expressive"
     val isImmersive = options.playerStyle == "immersive"
-    LazyColumn(modifier, contentPadding = PaddingValues(horizontal = if (compact || isImmersive) 12.dp else 24.dp, vertical = if (compact) 6.dp else 12.dp),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else if (isExpressive) 14.dp else 12.dp)) {
-        if (options.showClock && clockText.isNotEmpty()) item {
+    LazyColumn(
+        modifier,
+        contentPadding = PaddingValues(
+            horizontal = if (compact || isImmersive) 8.dp else 24.dp,
+            vertical = if (compact) 4.dp else 12.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else if (isExpressive) 14.dp else 12.dp),
+    ) {
+        if (options.showClock && clockText.isNotEmpty() && !compact) item {
             RawText(clockText, fontSize = 13.sp, color = Muted, modifier = Modifier.padding(horizontal = 4.dp))
         }
         if (!compact) item {
@@ -2446,53 +2746,71 @@ private fun NowPlaying(state: DeskState, vm: DeskViewModel, theme: DeskTheme, mo
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val nowCtxMenu = LocalContextMenu.current
-                if (compact) Cover(track, Modifier.padding(end = 10.dp).size(50.dp), corner = (options.cornerRadiusDp / 2).coerceAtLeast(4))
+                if (compact) Cover(
+                    track,
+                    Modifier.padding(end = 10.dp).size(if (sideBySide) 68.dp else 50.dp)
+                        .shadow(8.dp, RoundedCornerShape(((options.cornerRadiusDp / 2).coerceAtLeast(8)).dp)),
+                    corner = (options.cornerRadiusDp / 2).coerceAtLeast(8),
+                )
                 Column(Modifier.weight(1f)) {
-                    RawText(track.title, fontSize = if (compact) 17.sp else if (isExpressive) 29.sp else 27.sp,
-                        lineHeight = if (compact) 21.sp else 33.sp,
-                        fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    RawText(track.title, fontSize = if (compact) 16.sp else if (isExpressive) 29.sp else 27.sp,
+                        lineHeight = if (compact) 20.sp else 33.sp,
+                        fontWeight = FontWeight.Bold, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
                     RawText(
                         track.artist,
                         color = colors.primary,
+                        fontSize = if (compact) 13.sp else 15.sp,
                         modifier = Modifier
-                            .padding(top = 4.dp)
+                            .padding(top = if (compact) 2.dp else 4.dp)
                             .clickable(enabled = track.artist.isNotBlank()) {
                                 nowCtxMenu.openArtist(track.artist, track.id.takeIf { it.length == 11 })
                             },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (compact) {
+                        val quality = (if (devices.connected == null) localQuality else state.remoteQuality)?.takeIf { it.trackId == track.id }
+                        quality?.description()?.takeIf { it.isNotBlank() }?.let {
+                            Text("$it · 详情", color = colors.secondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 4.dp).clip(CircleShape)
+                                    .background(colors.secondaryContainer)
+                                    .clickable { showQualityDetail = true }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp))
+                        }
+                    }
                 }
                 val saved = state.downloads.any { it.id == track.id }
                 if (devices.connected == null && !track.id.startsWith("local:")) PlayerButton(if (saved) Glyph.Check else Glyph.Download, if (saved) "已下载" else "下载歌曲",
                     if (saved) Accent else Muted, !saved && state.downloading == null, onClick = vm::downloadCurrent)
             }
-            val quality = (if (devices.connected == null) localQuality else state.remoteQuality)?.takeIf { it.trackId == track.id }
-            quality?.description()?.takeIf { it.isNotBlank() }?.let {
-                Text("$it · 详情", color = colors.secondary, fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 8.dp).clip(CircleShape)
-                        .background(colors.secondaryContainer)
-                        .clickable { showQualityDetail = true }
-                        .padding(horizontal = 10.dp, vertical = 4.dp))
+            if (!compact) {
+                val quality = (if (devices.connected == null) localQuality else state.remoteQuality)?.takeIf { it.trackId == track.id }
+                quality?.description()?.takeIf { it.isNotBlank() }?.let {
+                    Text("$it · 详情", color = colors.secondary, fontSize = 11.sp,
+                        modifier = Modifier.padding(top = 8.dp).clip(CircleShape)
+                            .background(colors.secondaryContainer)
+                            .clickable { showQualityDetail = true }
+                            .padding(horizontal = 10.dp, vertical = 4.dp))
+                }
             }
-            if (state.downloading != null) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
-            state.offlineNotice?.let { Text(it, color = Muted, fontSize = 12.sp) }
+            if (state.downloading != null) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
+            state.offlineNotice?.takeIf { !compact }?.let { Text(it, color = Muted, fontSize = 12.sp) }
         }
         item {
-            val controlRadius = if (isExpressive) (options.cornerRadiusDp + 14).coerceIn(18, 34) else (options.cornerRadiusDp + 6).coerceIn(12, 28)
+            val controlRadius = if (compact) 16 else if (isExpressive) (options.cornerRadiusDp + 14).coerceIn(18, 34) else (options.cornerRadiusDp + 6).coerceIn(12, 28)
             val controlShape = RoundedCornerShape(controlRadius.dp)
             Column(Modifier.fillMaxWidth().clip(controlShape).background(if (isImmersive) colors.surface.copy(alpha = .76f) else colors.surface)
                 .border(1.dp, if (isExpressive) colors.primary.copy(alpha = .28f) else colors.outlineVariant, controlShape)
-                .padding(horizontal = 15.dp, vertical = if (isExpressive) 12.dp else 9.dp)) {
+                .padding(horizontal = if (compact) 12.dp else 15.dp, vertical = if (compact) 6.dp else if (isExpressive) 12.dp else 9.dp)) {
                 DeskSlider(value = seek ?: state.position.toFloat(), onValueChange = { seek = it },
                     onValueChangeFinished = { seek?.let { vm.seek(it.toLong()) }; seek = null },
                     valueRange = 0f..state.duration.coerceAtLeast(1).toFloat(),
                     enabled = state.duration > 0 && !devices.busy,
                     wavy = options.wavyProgressBar,
                     activeMoving = state.playing)
-                Row(Modifier.fillMaxWidth().padding(bottom = 9.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(time(seek?.toLong() ?: state.position), color = Muted, fontSize = 12.sp)
-                    Text(time(state.duration), color = Muted, fontSize = 12.sp)
+                Row(Modifier.fillMaxWidth().padding(bottom = if (compact) 2.dp else 9.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(time(seek?.toLong() ?: state.position), color = Muted, fontSize = if (compact) 11.sp else 12.sp)
+                    Text(time(state.duration), color = Muted, fontSize = if (compact) 11.sp else 12.sp)
                 }
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     TransportControls(state, devices, vm, compact = compact)
@@ -2640,8 +2958,16 @@ private fun SyncedMutedMvPlayer(
     )
 }
 @Composable
-private fun LyricsPage(state: DeskState, devices: DevicesState, vm: DeskViewModel, theme: DeskTheme, modifier: Modifier,
-    verifyBetter: () -> Unit) {
+private fun LyricsPage(
+    state: DeskState,
+    devices: DevicesState,
+    vm: DeskViewModel,
+    theme: DeskTheme,
+    modifier: Modifier,
+    verifyBetter: () -> Unit,
+    sideBySide: Boolean = false,
+    compactLandscape: Boolean = false,
+) {
     val context = LocalContext.current
     val strings = LocalDeskStrings.current
     val colors = MaterialTheme.colorScheme
@@ -2687,30 +3013,60 @@ private fun LyricsPage(state: DeskState, devices: DevicesState, vm: DeskViewMode
     }
     val readings by vm.romanized.collectAsStateWithLifecycle()
     Column(modifier.fillMaxWidth()) {
-        val headerShape = RoundedCornerShape(16.dp)
-        Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp).fillMaxWidth()
-            .clip(headerShape).background(colors.surface.copy(alpha = .90f))
-            .border(1.dp, colors.outlineVariant, headerShape).padding(start = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            val choice = state.candidates.firstOrNull { it.key == state.selectedSource }
-            val label = when {
-                state.desktopLyricsEnabled && state.desktopLyrics != null -> "${lyrics?.source ?: "歌词"} · 电脑"
-                choice?.service == "Better Lyrics" && choice.lyrics.source == "LRCLIB" -> "LRCLIB · 来自 Better Lyrics"
-                choice?.service == "电脑缓存" -> "${choice.lyrics.source} · 电脑缓存"
-                else -> lyrics?.source ?: "歌词"
+        val headerShape = RoundedCornerShape(if (compactLandscape) 12.dp else 16.dp)
+        val choice = state.candidates.firstOrNull { it.key == state.selectedSource }
+        val label = when {
+            state.desktopLyricsEnabled && state.desktopLyrics != null -> "${lyrics?.source ?: "歌词"} · 电脑"
+            choice?.service == "Better Lyrics" && choice.lyrics.source == "LRCLIB" -> "LRCLIB · 来自 Better Lyrics"
+            choice?.service == "电脑缓存" -> "${choice.lyrics.source} · 电脑缓存"
+            else -> lyrics?.source ?: "歌词"
+        }
+        if (sideBySide) {
+            Row(
+                Modifier.padding(horizontal = 6.dp, vertical = 2.dp).fillMaxWidth()
+                    .clip(headerShape).background(colors.surface.copy(alpha = .78f))
+                    .border(1.dp, colors.outlineVariant, headerShape)
+                    .padding(start = 10.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    label,
+                    color = colors.secondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).clickable { selectionError = false; sourcesOpen = true }.padding(vertical = 6.dp),
+                )
+                if (showTranslation && generated != null && translatorDiagnostics.isNotEmpty()) {
+                    TextButton(
+                        onClick = { diagOpen = true },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp),
+                    ) { Text("诊断", fontSize = 11.sp) }
+                }
+                PlayerButton(Glyph.Source, "切换歌词来源", Accent) { selectionError = false; sourcesOpen = true }
+                PlayerButton(Glyph.Follow, if (follow) "关闭自动跟随" else "恢复自动跟随",
+                    if (follow) Accent else Muted, active = follow) { follow = !follow }
             }
-            state.current?.let { Cover(it, Modifier.size(38.dp), corner = 9) }
-            Column(Modifier.weight(1f).padding(start = 9.dp)
-                .clickable { selectionError = false; sourcesOpen = true }.padding(vertical = 9.dp)) {
-                RawText(state.current?.title.orEmpty(), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(label, color = colors.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        } else {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp).fillMaxWidth()
+                .clip(headerShape).background(colors.surface.copy(alpha = .90f))
+                .border(1.dp, colors.outlineVariant, headerShape).padding(start = 12.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                state.current?.let { Cover(it, Modifier.size(38.dp), corner = 9) }
+                Column(Modifier.weight(1f).padding(start = 9.dp)
+                    .clickable { selectionError = false; sourcesOpen = true }.padding(vertical = 9.dp)) {
+                    RawText(state.current?.title.orEmpty(), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(label, color = colors.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                PlayerButton(Glyph.Source, "切换歌词来源", Accent) { selectionError = false; sourcesOpen = true }
+                PlayerButton(Glyph.Follow, if (follow) "关闭自动跟随" else "恢复自动跟随",
+                    if (follow) Accent else Muted, active = follow) { follow = !follow }
             }
-            PlayerButton(Glyph.Source, "切换歌词来源", Accent) { selectionError = false; sourcesOpen = true }
-            PlayerButton(Glyph.Follow, if (follow) "关闭自动跟随" else "恢复自动跟随",
-                if (follow) Accent else Muted, active = follow) { follow = !follow }
         }
         if (state.lyricsLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Accent)
-        if (showTranslation && generated != null) {
+        if (!compactLandscape && showTranslation && generated != null) {
             val status = when {
                 generated.providers.isNotEmpty() -> {
                     val providers = generated.providers.joinToString(" · ") { strings(it) }
@@ -2742,64 +3098,104 @@ private fun LyricsPage(state: DeskState, devices: DevicesState, vm: DeskViewMode
             }
         }
         if (!state.lyricsLoading && lyrics == null) {
-            Row(Modifier.fillMaxWidth().padding(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(state.lyricsError ?: "暂无匹配歌词，可以导入本地 LRC。", Modifier.weight(1f), color = Muted)
+            Row(Modifier.fillMaxWidth().padding(if (compactLandscape) 12.dp else 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(state.lyricsError ?: "暂无匹配歌词，可以导入本地 LRC。", Modifier.weight(1f), color = Muted, fontSize = if (compactLandscape) 13.sp else 14.sp)
                 TextButton(onClick = vm::retryLyricsAndEnrichment) { Text("重新获取") }
             }
         }
-        if (lyrics?.instrumental == true && lyrics.lines.isEmpty()) Text("纯音乐", Modifier.padding(24.dp), color = Muted)
-        TimedLyricList(lyrics, state.current?.id,
+        if (lyrics?.instrumental == true && lyrics.lines.isEmpty()) Text("纯音乐", Modifier.padding(if (compactLandscape) 12.dp else 24.dp), color = Muted)
+        TimedLyricList(
+            lyrics,
+            state.current?.id,
             LyricClock(state.position, state.sampledAt, state.duration, state.playbackRate, state.playing, state.remotePlayback, offset),
-            readings, showRoman, showTranslation, follow, onManualScroll = { follow = false },
-            theme = theme, sizePercent = options.lyricsSize, animateSweep = options.lyricsAnimation, tapToSeek = options.lyricsTapToSeek,
-            onSeek = { vm.seek((it - offset).coerceIn(0, state.duration.takeIf { d -> d > 0 } ?: Long.MAX_VALUE)) }, modifier = Modifier.weight(1f))
-        FlowRow(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.Center,
-        ) {
-            FilterChip(showTranslation, onClick = { vm.preferences.update { it.copy(lyricsTranslation = !it.lyricsTranslation) } },
-                label = { Text("译", fontSize = 12.sp) })
-            FilterChip(showRoman, onClick = { vm.preferences.update { it.copy(lyricsRomanization = !it.lyricsRomanization) } },
-                label = { Text("音", fontSize = 12.sp) })
-            FilterChip(false, onClick = { manualSearch = true }, enabled = state.current != null,
-                label = { Text("搜词", fontSize = 12.sp) })
-            FilterChip(false, onClick = {
-                val cur = state.current
-                val raw = state.candidates.firstOrNull { it.key == state.selectedSource }?.raw
-                    ?.takeIf { it.trimStart().startsWith("[") || !it.trimStart().startsWith("{") }
-                lrcDraft = raw ?: (cur?.let { tr -> sourceLyrics?.let { app.ytmdesk.android.lyrics.formatLrc(tr.title, tr.artist, it) } } ?: "")
-                lrcEditorError = null
-                lrcEditorOpen = true
-            }, enabled = state.current != null,
-                label = { Text("编词", fontSize = 12.sp) })
-            FilterChip(false, onClick = vm::retryMissingTranslation, enabled = sourceLyrics != null,
-                label = { Text("补译/音", fontSize = 12.sp) })
-            FilterChip(false, onClick = vm::retryLyricsAndEnrichment, enabled = !state.lyricsLoading,
-                label = { Text("重试", fontSize = 12.sp) })
-            FilterChip(false, onClick = { shareLyricsOpen = true }, enabled = lyrics?.lines?.isNotEmpty() == true,
-                label = { Text("词卡", fontSize = 12.sp) })
-            FilterChip(options.overlayEnabled, onClick = {
-                if (!options.overlayEnabled && !android.provider.Settings.canDrawOverlays(context)) {
-                    val intent = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    runCatching { context.startActivity(intent) }
-                    android.widget.Toast.makeText(context, strings("请先授予悬浮窗权限"), android.widget.Toast.LENGTH_SHORT).show()
-                } else {
-                    vm.preferences.update { it.copy(overlayEnabled = !it.overlayEnabled) }
-                }
-            }, label = { Text("悬浮歌词", fontSize = 12.sp) })
+            readings,
+            showRoman,
+            showTranslation,
+            follow,
+            onManualScroll = { follow = false },
+            theme = theme,
+            sizePercent = if (compactLandscape) options.lyricsSize.coerceAtMost(115) else options.lyricsSize,
+            animateSweep = options.lyricsAnimation,
+            tapToSeek = options.lyricsTapToSeek,
+            onSeek = { vm.seek((it - offset).coerceIn(0, state.duration.takeIf { d -> d > 0 } ?: Long.MAX_VALUE)) },
+            modifier = Modifier.weight(1f),
+            compact = compactLandscape,
+        )
+        val openEditorAction = {
+            val cur = state.current
+            val raw = state.candidates.firstOrNull { it.key == state.selectedSource }?.raw
+                ?.takeIf { it.trimStart().startsWith("[") || !it.trimStart().startsWith("{") }
+            lrcDraft = raw ?: (cur?.let { tr -> sourceLyrics?.let { app.ytmdesk.android.lyrics.formatLrc(tr.title, tr.artist, it) } } ?: "")
+            lrcEditorError = null
+            lrcEditorOpen = true
         }
-        val controlShape = RoundedCornerShape(16.dp)
-        Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
-            .clip(controlShape).background(colors.surface).border(1.dp, colors.outlineVariant, controlShape)) {
-            LinearProgressIndicator(progress = { (state.position.toDouble() / state.duration.coerceAtLeast(1)).coerceIn(0.0, 1.0).toFloat() },
-                modifier = Modifier.fillMaxWidth().height(2.dp), trackColor = colors.surfaceVariant)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(time(state.position), fontSize = 11.sp, color = Muted)
-                TransportControls(state, devices, vm, compact = true)
-                Text(time(state.duration), fontSize = 11.sp, color = Muted)
+        val toggleOverlayAction = {
+            if (!options.overlayEnabled && !android.provider.Settings.canDrawOverlays(context)) {
+                val intent = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(intent) }
+                android.widget.Toast.makeText(context, strings("请先授予悬浮窗权限"), android.widget.Toast.LENGTH_SHORT).show()
+            } else {
+                vm.preferences.update { it.copy(overlayEnabled = !it.overlayEnabled) }
+            }
+        }
+        if (sideBySide) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(showTranslation, onClick = { vm.preferences.update { it.copy(lyricsTranslation = !it.lyricsTranslation) } },
+                    modifier = Modifier.height(30.dp), label = { Text("译", fontSize = 11.sp) })
+                FilterChip(showRoman, onClick = { vm.preferences.update { it.copy(lyricsRomanization = !it.lyricsRomanization) } },
+                    modifier = Modifier.height(30.dp), label = { Text("音", fontSize = 11.sp) })
+                FilterChip(options.overlayEnabled, onClick = toggleOverlayAction,
+                    modifier = Modifier.height(30.dp), label = { Text("悬浮", fontSize = 11.sp) })
+                FilterChip(false, onClick = { manualSearch = true }, enabled = state.current != null,
+                    modifier = Modifier.height(30.dp), label = { Text("搜词", fontSize = 11.sp) })
+                FilterChip(false, onClick = openEditorAction, enabled = state.current != null,
+                    modifier = Modifier.height(30.dp), label = { Text("编词", fontSize = 11.sp) })
+                FilterChip(false, onClick = vm::retryMissingTranslation, enabled = sourceLyrics != null,
+                    modifier = Modifier.height(30.dp), label = { Text("补译/音", fontSize = 11.sp) })
+                FilterChip(false, onClick = vm::retryLyricsAndEnrichment, enabled = !state.lyricsLoading,
+                    modifier = Modifier.height(30.dp), label = { Text("重试", fontSize = 11.sp) })
+                FilterChip(false, onClick = { shareLyricsOpen = true }, enabled = lyrics?.lines?.isNotEmpty() == true,
+                    modifier = Modifier.height(30.dp), label = { Text("词卡", fontSize = 11.sp) })
+            }
+        } else {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                FilterChip(showTranslation, onClick = { vm.preferences.update { it.copy(lyricsTranslation = !it.lyricsTranslation) } },
+                    label = { Text("译", fontSize = 12.sp) })
+                FilterChip(showRoman, onClick = { vm.preferences.update { it.copy(lyricsRomanization = !it.lyricsRomanization) } },
+                    label = { Text("音", fontSize = 12.sp) })
+                FilterChip(false, onClick = { manualSearch = true }, enabled = state.current != null,
+                    label = { Text("搜词", fontSize = 12.sp) })
+                FilterChip(false, onClick = openEditorAction, enabled = state.current != null,
+                    label = { Text("编词", fontSize = 12.sp) })
+                FilterChip(false, onClick = vm::retryMissingTranslation, enabled = sourceLyrics != null,
+                    label = { Text("补译/音", fontSize = 12.sp) })
+                FilterChip(false, onClick = vm::retryLyricsAndEnrichment, enabled = !state.lyricsLoading,
+                    label = { Text("重试", fontSize = 12.sp) })
+                FilterChip(false, onClick = { shareLyricsOpen = true }, enabled = lyrics?.lines?.isNotEmpty() == true,
+                    label = { Text("词卡", fontSize = 12.sp) })
+                FilterChip(options.overlayEnabled, onClick = toggleOverlayAction, label = { Text("悬浮歌词", fontSize = 12.sp) })
+            }
+            val controlShape = RoundedCornerShape(16.dp)
+            Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
+                .clip(controlShape).background(colors.surface).border(1.dp, colors.outlineVariant, controlShape)) {
+                LinearProgressIndicator(progress = { (state.position.toDouble() / state.duration.coerceAtLeast(1)).coerceIn(0.0, 1.0).toFloat() },
+                    modifier = Modifier.fillMaxWidth().height(2.dp), trackColor = colors.surfaceVariant)
+                Row(Modifier.fillMaxWidth().padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(time(state.position), fontSize = 11.sp, color = Muted)
+                    TransportControls(state, devices, vm, compact = true)
+                    Text(time(state.duration), fontSize = 11.sp, color = Muted)
+                }
             }
         }
     }
@@ -3301,6 +3697,22 @@ private fun TheaterModeOverlay(
     val offset = remember(track.id, offsetSource, offsetRev) { vm.preferences.lyricOffset(track.id, offsetSource) }
     val readings by vm.romanized.collectAsStateWithLifecycle()
     var follow by remember(track.id) { mutableStateOf(true) }
+    LaunchedEffect(follow) {
+        if (!follow) {
+            delay(4_000L)
+            follow = true
+        }
+    }
+    val deskApp = context.applicationContext as DeskApplication
+    DisposableEffect(deskApp) {
+        deskApp.spectrumListeners.incrementAndGet()
+        onDispose {
+            if (deskApp.spectrumListeners.decrementAndGet() <= 0) {
+                deskApp.spectrumBands.value = FloatArray(24)
+            }
+        }
+    }
+    val spectrumBands by deskApp.spectrumBands.collectAsStateWithLifecycle()
 
     val spin = rememberInfiniteTransition(label = "theaterVinyl")
     val spinAngle by spin.animateFloat(
@@ -3334,11 +3746,11 @@ private fun TheaterModeOverlay(
             Modifier
                 .fillMaxSize()
                 .displayCutoutPadding()
-                .padding(horizontal = 18.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
             val landscape = maxWidth > maxHeight
             val compactLand = landscape && maxHeight < 480.dp
-            val landArtSize = ((maxHeight - (if (controlsVisible) 142.dp else 56.dp)) * 0.62f).coerceIn(104.dp, 210.dp)
+            val landArtSize = ((maxHeight - (if (controlsVisible) 128.dp else 44.dp)) * 0.56f).coerceIn(96.dp, 204.dp)
             Column(Modifier.fillMaxSize()) {
                 AnimatedVisibility(
                     visible = controlsVisible,
@@ -3346,29 +3758,39 @@ private fun TheaterModeOverlay(
                     exit = fadeOut(tween(200)),
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(bottom = if (compactLand) 4.dp else 8.dp),
+                        Modifier.fillMaxWidth().padding(bottom = if (compactLand) 2.dp else 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        RawText(clockText, color = Color.White.copy(alpha = 0.85f), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        RawText(clockText, color = Color.White.copy(alpha = 0.85f), fontWeight = FontWeight.SemiBold, fontSize = if (compactLand) 13.sp else 14.sp)
                         Row(
                             Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val chipMod = if (compactLand) Modifier.height(30.dp) else Modifier
+                            FilterChip(
+                                selected = follow,
+                                onClick = { follow = true },
+                                modifier = chipMod,
+                                label = { Text("跟随", fontSize = 12.sp) },
+                            )
                             FilterChip(
                                 selected = options.lyricsRomanization,
                                 onClick = { vm.preferences.update { it.copy(lyricsRomanization = !it.lyricsRomanization) } },
+                                modifier = chipMod,
                                 label = { Text("音", fontSize = 12.sp) },
                             )
                             FilterChip(
                                 selected = options.lyricsTranslation,
                                 onClick = { vm.preferences.update { it.copy(lyricsTranslation = !it.lyricsTranslation) } },
+                                modifier = chipMod,
                                 label = { Text("译", fontSize = 12.sp) },
                             )
                             FilterChip(
                                 selected = vinylStyle,
                                 onClick = { vinylStyle = !vinylStyle },
+                                modifier = chipMod,
                                 label = { Text(if (vinylStyle) "黑胶唱片" else "专辑封面", fontSize = 12.sp) },
                             )
                             FilterChip(
@@ -3380,11 +3802,13 @@ private fun TheaterModeOverlay(
                                         android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                                     }
                                 },
+                                modifier = chipMod,
                                 label = { Text(if (landscape) "竖屏" else "横屏", fontSize = 12.sp) },
                             )
                             FilledTonalButton(
                                 onClick = onClose,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = if (compactLand) Modifier.height(30.dp) else Modifier,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                             ) { Text("退出剧院", fontSize = 12.sp) }
                         }
                     }
@@ -3393,12 +3817,12 @@ private fun TheaterModeOverlay(
                 if (landscape) {
                     Row(
                         Modifier.weight(1f).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (compactLand) 14.dp else 20.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         AnimatedContent(
                             targetState = track,
-                            modifier = Modifier.weight(0.38f),
+                            modifier = Modifier.weight(if (compactLand) 0.34f else 0.38f),
                             transitionSpec = {
                                 (fadeIn(tween(340, easing = FastOutSlowInEasing)) +
                                     scaleIn(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.92f))
@@ -3409,26 +3833,33 @@ private fun TheaterModeOverlay(
                             Column(
                                 Modifier.fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(if (compactLand) 6.dp else 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(if (compactLand) 5.dp else 10.dp),
                             ) {
                                 Box(
                                     Modifier
                                         .size(landArtSize)
                                         .clip(if (vinylStyle) CircleShape else RoundedCornerShape(20.dp))
                                         .graphicsLayer { rotationZ = if (vinylStyle && state.playing) spinAngle else 0f }
-                                        .border(if (vinylStyle) 6.dp else 1.dp, Color.White.copy(alpha = 0.22f), if (vinylStyle) CircleShape else RoundedCornerShape(20.dp)),
+                                        .border(if (vinylStyle) 5.dp else 1.dp, Color.White.copy(alpha = 0.22f), if (vinylStyle) CircleShape else RoundedCornerShape(20.dp)),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Cover(t, Modifier.fillMaxSize(), corner = if (vinylStyle) 100 else 20)
                                     if (vinylStyle) {
-                                        Box(Modifier.size(landArtSize * 0.19f).clip(CircleShape).background(Color(0xFF121318)).border(2.5.dp, Color.White.copy(alpha = 0.28f), CircleShape))
+                                        Box(Modifier.size(landArtSize * 0.19f).clip(CircleShape).background(Color(0xFF121318)).border(2.dp, Color.White.copy(alpha = 0.28f), CircleShape))
                                     }
                                 }
-                                RawText(t.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = if (compactLand) 16.sp else 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                RawText(t.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = if (compactLand) 15.sp else 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 RawText(t.artist, color = Color.White.copy(alpha = 0.72f), fontSize = if (compactLand) 12.sp else 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                TheaterSpectrumBars(
+                                    bands = spectrumBands,
+                                    playing = state.playing,
+                                    remote = state.remotePlayback,
+                                    accent = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.fillMaxWidth(0.86f).height(if (compactLand) 26.dp else 36.dp).padding(top = 2.dp),
+                                )
                             }
                         }
-                        Box(Modifier.weight(0.62f).fillMaxHeight()) {
+                        Box(Modifier.weight(if (compactLand) 0.66f else 0.62f).fillMaxHeight()) {
                             TimedLyricList(
                                 lyrics = lyrics,
                                 trackId = track.id,
@@ -3439,11 +3870,13 @@ private fun TheaterModeOverlay(
                                 follow = follow,
                                 onManualScroll = { follow = false },
                                 theme = theme,
-                                sizePercent = (options.lyricsSize + (if (compactLand) 8 else 18)).coerceAtMost(155),
+                                sizePercent = if (compactLand) options.lyricsSize.coerceAtMost(112) else (options.lyricsSize + 18).coerceAtMost(155),
                                 animateSweep = options.lyricsAnimation,
                                 tapToSeek = options.lyricsTapToSeek,
                                 onSeek = { vm.seek((it - offset).coerceIn(0, state.duration.takeIf { d -> d > 0 } ?: Long.MAX_VALUE)) },
                                 modifier = Modifier.fillMaxSize(),
+                                compact = compactLand,
+                                centerActive = true,
                             )
                         }
                     }
@@ -3497,8 +3930,16 @@ private fun TheaterModeOverlay(
                             tapToSeek = options.lyricsTapToSeek,
                             onSeek = { vm.seek((it - offset).coerceIn(0, state.duration.takeIf { d -> d > 0 } ?: Long.MAX_VALUE)) },
                             modifier = Modifier.fillMaxSize(),
+                            centerActive = true,
                         )
                     }
+                    TheaterSpectrumBars(
+                        bands = spectrumBands,
+                        playing = state.playing,
+                        remote = state.remotePlayback,
+                        accent = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth().height(28.dp).padding(vertical = 2.dp),
+                    )
                 }
 
                 AnimatedVisibility(
@@ -3548,6 +3989,60 @@ private fun TheaterModeOverlay(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TheaterSpectrumBars(
+    bands: FloatArray,
+    playing: Boolean,
+    remote: Boolean,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    val fallbackPhase by rememberInfiniteTransition(label = "specFallback").animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * Math.PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(1800, easing = androidx.compose.animation.core.LinearEasing)),
+        label = "specPhase",
+    )
+    androidx.compose.foundation.Canvas(modifier) {
+        val count = bands.size.coerceAtLeast(16)
+        val gap = 3.dp.toPx()
+        val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2f)
+        val maxH = size.height
+        val minH = (maxH * 0.12f).coerceAtLeast(3f)
+        val hasLive = bands.any { it > 0.015f }
+        for (i in 0 until count) {
+            val raw = when {
+                !playing -> 0.05f
+                hasLive -> bands[i.coerceIn(0, bands.lastIndex)]
+                remote -> {
+                    // Soft organic rhythm animation when mirroring PC audio without local PCM
+                    val wave1 = kotlin.math.sin(fallbackPhase + i * 0.48f) * 0.35f + 0.45f
+                    val wave2 = kotlin.math.cos(fallbackPhase * 1.7f - i * 0.31f) * 0.22f
+                    (wave1 + wave2).coerceIn(0.10f, 0.85f)
+                }
+                else -> 0.06f
+            }
+            val barH = (minH + (maxH - minH) * raw.coerceIn(0f, 1f)).coerceIn(minH, maxH)
+            val x = i * (barWidth + gap)
+            val y = maxH - barH
+            val alpha = (0.38f + raw * 0.62f).coerceIn(0.35f, 1f)
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = alpha),
+                        accent.copy(alpha = alpha * 0.88f),
+                    ),
+                    startY = y,
+                    endY = maxH,
+                ),
+                topLeft = androidx.compose.ui.geometry.Offset(x, y),
+                size = androidx.compose.ui.geometry.Size(barWidth, barH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(barWidth / 2f, barWidth / 2f),
+            )
         }
     }
 }

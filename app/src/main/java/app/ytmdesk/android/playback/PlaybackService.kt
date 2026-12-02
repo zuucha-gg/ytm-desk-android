@@ -202,13 +202,16 @@ class PlaybackService : MediaLibraryService() {
         val silenceProcessor = SilenceSkippingAudioProcessor()
         val dspProcessor = DeskDspAudioProcessor { desk.preferences.state.value }
         val processor = EqualizerProcessor { desk.equalizer.state.value }
+        val spectrumProcessor = SpectrumTapProcessor({ desk.spectrumListeners.get() > 0 }) { bands ->
+            desk.spectrumBands.value = bands
+        }
         val renderers = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean) =
                 BeatAudioSink(
                     DefaultAudioSink.Builder(context)
                         .setEnableFloatOutput(false)
                         .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                        .setAudioProcessors(arrayOf(silenceProcessor, dspProcessor, processor))
+                        .setAudioProcessors(arrayOf(silenceProcessor, dspProcessor, processor, spectrumProcessor))
                         .build(),
                     ::useLiveHaptics,
                     ::queueBeat,
@@ -541,6 +544,19 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
         })
+        fun syncFloatingClock() {
+            val cur = player.currentMediaItem ?: return
+            val fs = desk.floatingState.value
+            if (fs.trackId == cur.mediaId) {
+                desk.floatingState.value = fs.copy(
+                    playing = player.isPlaying,
+                    positionMs = player.currentPosition.coerceAtLeast(0L),
+                    durationMs = player.duration.coerceAtLeast(0L),
+                    sampledAtMs = android.os.SystemClock.elapsedRealtime(),
+                    playbackRate = player.playbackParameters.speed.toDouble(),
+                )
+            }
+        }
         val playbackTransition = MutableStateFlow(0L)
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -552,9 +568,11 @@ class PlaybackService : MediaLibraryService() {
                 } else {
                     beatGeneration.incrementAndGet()
                     desk.listening.pause()
+                    desk.spectrumBands.value = FloatArray(SpectrumTapProcessor.BAND_COUNT)
                 }
                 updateHaptics()
                 timeline.reschedule()
+                syncFloatingClock()
                 val cur = player.currentMediaItem
                 app.ytmdesk.android.widget.DeskMediaWidgetProvider.updateAll(
                     this@PlaybackService,
@@ -562,20 +580,24 @@ class PlaybackService : MediaLibraryService() {
                     cur?.mediaMetadata?.artist?.toString().orEmpty(),
                     cur?.mediaMetadata?.artworkUri?.toString().orEmpty(),
                     isPlaying,
+                    trackId = cur?.mediaId.orEmpty(),
+                    positionMs = player.currentPosition.coerceAtLeast(0L),
+                    durationMs = player.duration.coerceAtLeast(0L),
                 )
-                app.ytmdesk.android.widget.TurntableWidgetProvider.updateAll(
-                    this@PlaybackService,
-                    cur?.mediaMetadata?.title?.toString().orEmpty(),
-                    cur?.mediaMetadata?.artist?.toString().orEmpty(),
-                    null,
-                    isPlaying,
-                )
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) {
+                    syncFloatingClock()
+                }
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = refreshTimeline()
 
-            override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) =
+            override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
                 timeline.reschedule()
+                syncFloatingClock()
+            }
 
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 beatGeneration.incrementAndGet()
@@ -583,12 +605,51 @@ class PlaybackService : MediaLibraryService() {
                 refreshTimeline()
                 timeline.reschedule()
                 desk.listening.pause()
+                syncFloatingClock()
+                val cur = player.currentMediaItem
+                if (cur != null) {
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val dur = player.duration.coerceAtLeast(0L)
+                    val fs = desk.floatingState.value
+                    val lyric = if (fs.trackId == cur.mediaId && fs.lyrics != null && fs.lyrics.synced && fs.lyrics.lines.isNotEmpty()) {
+                        fs.lyrics.lines.lastOrNull { it.start <= pos + fs.offsetMs }?.text?.trim().orEmpty()
+                    } else ""
+                    app.ytmdesk.android.widget.DeskMediaWidgetProvider.updateProgressAndLyric(
+                        this@PlaybackService,
+                        trackId = cur.mediaId,
+                        title = cur.mediaMetadata.title?.toString().orEmpty(),
+                        artist = cur.mediaMetadata.artist?.toString().orEmpty(),
+                        artworkUrl = cur.mediaMetadata.artworkUri?.toString().orEmpty(),
+                        playing = player.isPlaying,
+                        positionMs = pos,
+                        durationMs = dur,
+                        lyricLine = lyric,
+                    )
+                }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 playbackTransition.value++
                 refreshTimeline()
                 if (desk.quality.value?.trackId != mediaItem?.mediaId) desk.quality.value = null
+                val nextId = mediaItem?.mediaId
+                val curFloat = desk.floatingState.value
+                if (curFloat.trackId != nextId) {
+                    desk.floatingState.value = curFloat.copy(
+                        trackId = nextId,
+                        title = mediaItem?.mediaMetadata?.title?.toString().orEmpty(),
+                        artist = mediaItem?.mediaMetadata?.artist?.toString().orEmpty(),
+                        artwork = mediaItem?.mediaMetadata?.artworkUri?.toString().orEmpty(),
+                        playing = player.isPlaying,
+                        positionMs = player.currentPosition.coerceAtLeast(0L),
+                        durationMs = player.duration.coerceAtLeast(0L),
+                        sampledAtMs = android.os.SystemClock.elapsedRealtime(),
+                        playbackRate = player.playbackParameters.speed.toDouble(),
+                        lyrics = null,
+                        translations = emptyMap(),
+                        romanizations = emptyMap(),
+                    )
+                }
                 desk.listening.newPlay()
                 app.ytmdesk.android.widget.DeskMediaWidgetProvider.updateAll(
                     this@PlaybackService,
@@ -596,6 +657,10 @@ class PlaybackService : MediaLibraryService() {
                     mediaItem?.mediaMetadata?.artist?.toString().orEmpty(),
                     mediaItem?.mediaMetadata?.artworkUri?.toString().orEmpty(),
                     player.isPlaying,
+                    trackId = mediaItem?.mediaId.orEmpty(),
+                    positionMs = player.currentPosition.coerceAtLeast(0L),
+                    durationMs = player.duration.coerceAtLeast(0L),
+                    lyricLine = "",
                 )
             }
 
@@ -702,6 +767,42 @@ class PlaybackService : MediaLibraryService() {
                     desk.listening.flush(scope)
                     if (desk.preferences.state.value.discordRelay) desk.presence.update(scope, player)
                     delay(if (player.isPlaying && (skip || record)) 500 else 1200)
+                }
+            }
+        }
+        scope.launch {
+            playing.collectLatest { isPlaying ->
+                if (!isPlaying) return@collectLatest
+                val mgr = android.appwidget.AppWidgetManager.getInstance(this@PlaybackService)
+                val comp = android.content.ComponentName(
+                    this@PlaybackService,
+                    app.ytmdesk.android.widget.DeskMediaWidgetProvider::class.java,
+                )
+                val pm = getSystemService(android.os.PowerManager::class.java)
+                while (isActive) {
+                    val hasWidgets = mgr.getAppWidgetIds(comp).isNotEmpty()
+                    val screenOn = pm?.isInteractive != false
+                    val cur = player.currentMediaItem
+                    if (hasWidgets && screenOn && cur != null && player.isPlaying) {
+                        val pos = player.currentPosition.coerceAtLeast(0L)
+                        val dur = player.duration.coerceAtLeast(0L)
+                        val fs = desk.floatingState.value
+                        val lyric = if (fs.trackId == cur.mediaId && fs.lyrics != null && fs.lyrics.synced && fs.lyrics.lines.isNotEmpty()) {
+                            fs.lyrics.lines.lastOrNull { it.start <= pos + fs.offsetMs }?.text?.trim().orEmpty()
+                        } else ""
+                        app.ytmdesk.android.widget.DeskMediaWidgetProvider.updateProgressAndLyric(
+                            this@PlaybackService,
+                            trackId = cur.mediaId,
+                            title = cur.mediaMetadata.title?.toString().orEmpty(),
+                            artist = cur.mediaMetadata.artist?.toString().orEmpty(),
+                            artworkUrl = cur.mediaMetadata.artworkUri?.toString().orEmpty(),
+                            playing = true,
+                            positionMs = pos,
+                            durationMs = dur,
+                            lyricLine = lyric,
+                        )
+                    }
+                    delay(if (hasWidgets && screenOn) 1_000L else 3_000L)
                 }
             }
         }
@@ -934,18 +1035,66 @@ class PlaybackService : MediaLibraryService() {
         }
         Diagnostics.record("playback.session.ready")
     }
+    private fun ensureWidgetForeground(title: String) {
+        val channel = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+            NotificationChannel(channel, "播放", NotificationManager.IMPORTANCE_LOW)
+        )
+        runCatching {
+            startForeground(
+                DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID,
+                Notification.Builder(this, channel)
+                    .setContentTitle(title.ifBlank { "YTM Desk Next" })
+                    .setSmallIcon(android.R.drawable.ic_media_play)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .build(),
+            )
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_WIDGET_PLAY_PAUSE, "app.ytmdesk.WIDGET_TOGGLE" -> {
-                session?.player?.let { p -> if (p.isPlaying) p.pause() else p.play() }
+                val p = session?.player
+                val wasPlaying = p?.isPlaying == true
+                if (!wasPlaying) ensureWidgetForeground(p?.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty())
+                if (p != null) {
+                    if (wasPlaying) {
+                        p.pause()
+                    } else {
+                        if (p.currentMediaItem == null && p.mediaItemCount > 0) p.prepare()
+                        p.play()
+                    }
+                    if (!p.playWhenReady) stopForeground(STOP_FOREGROUND_DETACH)
+                } else {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                }
                 return START_NOT_STICKY
             }
             ACTION_WIDGET_NEXT -> {
-                session?.player?.let { p -> if (p.hasNextMediaItem()) p.seekToNextMediaItem() }
+                val p = session?.player
+                if (p?.isPlaying != true) ensureWidgetForeground(p?.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty())
+                if (p != null) {
+                    if (p.hasNextMediaItem()) {
+                        p.seekToNextMediaItem()
+                        if (!p.isPlaying) p.play()
+                    } else if (!p.isPlaying) {
+                        stopForeground(STOP_FOREGROUND_DETACH)
+                    }
+                } else {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                }
                 return START_NOT_STICKY
             }
             ACTION_WIDGET_PREV -> {
-                session?.player?.seekToPreviousMediaItem()
+                val p = session?.player
+                if (p?.isPlaying != true) ensureWidgetForeground(p?.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty())
+                if (p != null) {
+                    p.seekToPreviousMediaItem()
+                    if (!p.isPlaying) p.play()
+                } else {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                }
                 return START_NOT_STICKY
             }
         }

@@ -26,9 +26,26 @@ internal class AppUpdateChecker(private val context: Context) {
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    private val downloadHttp = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .callTimeout(300, TimeUnit.SECONDS)
+        .build()
+
+    private val prefs by lazy {
+        context.getSharedPreferences("ytm_update_prefs", Context.MODE_PRIVATE)
+    }
+
+    fun isSkipped(versionTag: String): Boolean =
+        prefs.getString("skipped_version", null) == versionTag.trim()
+
+    fun skipVersion(versionTag: String) {
+        prefs.edit().putString("skipped_version", versionTag.trim()).apply()
+    }
+
     fun currentVersion(): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
-    }.getOrDefault("1.4.0")
+    }.getOrDefault("1.1.0")
 
     suspend fun checkForUpdates(includeBeta: Boolean): ReleaseUpdateInfo? = withContext(Dispatchers.IO) {
         val req = Request.Builder()
@@ -77,7 +94,7 @@ internal class AppUpdateChecker(private val context: Context) {
     suspend fun downloadAndInstall(apkUrl: String): Boolean = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(apkUrl).build()
         val file = File(context.cacheDir, "ytm-desk-update.apk")
-        http.newCall(req).execute().use { resp ->
+        downloadHttp.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("下载安装包失败 (HTTP ${resp.code})")
             resp.body?.byteStream()?.use { input ->
                 file.outputStream().use { out -> input.copyTo(out) }
