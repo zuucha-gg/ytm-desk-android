@@ -46,7 +46,7 @@ internal class AppUpdateChecker(private val context: Context) {
 
     fun currentVersion(): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
-    }.getOrDefault("1.1.0")
+    }.getOrDefault("1.1.1")
 
     suspend fun checkForUpdates(includeBeta: Boolean): ReleaseUpdateInfo? = withContext(Dispatchers.IO) {
         val req = Request.Builder()

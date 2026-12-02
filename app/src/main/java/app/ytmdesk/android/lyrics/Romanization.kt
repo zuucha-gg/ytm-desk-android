@@ -30,7 +30,7 @@ private val kanaScriptRegex = Regex("[\\p{IsHiragana}\\p{IsKatakana}]")
 private val hanScriptRegex = Regex("\\p{IsHan}")
 private val hangulScriptRegex = Regex("\\p{IsHangul}")
 private val latinRegex = Regex("[A-Za-z]")
-private val pinyinToneRegex = Regex("[āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜĀÁǍÀĒÉĚÈĪÍǏÌŌÓǑÒŪÚǓÙǕǗǙǛ]")
+private val pinyinToneRegex = Regex("[áǎàéěèíǐìóǒòúǔùǖǘǚǜÁǍÀÉĚÈÍǏÌÓǑÒÚǓÙǕǗǙǛ]")
 private val inlineFuriganaRegex = Regex("[\\p{IsHan}]+[（(]([\\p{IsHiragana}\\p{IsKatakana}ー]+)[）)]")
 @Volatile private var googleRomajiRetryAfter = 0L
 
