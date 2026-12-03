@@ -6,11 +6,17 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Typeface
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -336,48 +342,85 @@ internal fun DeskBackdrop(
         "on" -> theme.coverAlpha.coerceAtLeast(.34f)
         else -> theme.coverAlpha
     }
+    val scrimBg by animateColorAsState(
+        targetValue = theme.background,
+        animationSpec = tween(750, easing = FastOutSlowInEasing),
+        label = "backdrop_scrim_bg",
+    )
     Box(modifier.deskGradient(theme)) {
-        if (!performanceMode && ambientGlow && !artwork.isNullOrBlank()) {
+        if (!performanceMode && ambientGlow) {
             val context = LocalContext.current
-            val ambilightImage = remember(artwork, context) { ImageRequest.Builder(context).data(artwork).size(160).build() }
             val breathe = if (moving && ValueAnimator.areAnimatorsEnabled())
                 rememberInfiniteTransition(label = "ambilight").animateFloat(
                     initialValue = 0.34f, targetValue = 0.50f,
                     animationSpec = infiniteRepeatable(tween(7000), RepeatMode.Reverse), label = "ambilight alpha"
                 ) else null
-            AsyncImage(
-                ambilightImage,
-                contentDescription = null,
-                modifier = Modifier.matchParentSize().graphicsLayer {
-                    scaleX = 1.18f
-                    scaleY = 1.18f
-                }.blur(56.dp),
-                contentScale = ContentScale.Crop,
-                alpha = breathe?.value ?: 0.38f,
-            )
+            AnimatedContent(
+                targetState = artwork.orEmpty(),
+                transitionSpec = {
+                    fadeIn(tween(850, easing = FastOutSlowInEasing)) togetherWith
+                        fadeOut(tween(850, easing = FastOutSlowInEasing))
+                },
+                modifier = Modifier.matchParentSize(),
+                label = "ambilight_crossfade",
+            ) { targetArt ->
+                if (targetArt.isNotBlank()) {
+                    val ambilightImage = remember(targetArt, context) {
+                        ImageRequest.Builder(context).data(targetArt).size(160).build()
+                    }
+                    AsyncImage(
+                        ambilightImage,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                            scaleX = 1.18f
+                            scaleY = 1.18f
+                        }.blur(56.dp),
+                        contentScale = ContentScale.Crop,
+                        alpha = breathe?.value ?: 0.38f,
+                    )
+                }
+            }
         }
-        if (coverAlpha > 0f && !artwork.isNullOrBlank()) {
+        if (coverAlpha > 0f) {
             val context = LocalContext.current
-            val image = remember(artwork, context) { ImageRequest.Builder(context).data(artwork).size(224).build() }
             val animation = if (theme.look == ThemeLook.Motion && moving && ValueAnimator.areAnimatorsEnabled())
                 rememberInfiniteTransition(label = "cover background").animateFloat(
                     initialValue = -1f, targetValue = 1f,
                     animationSpec = infiniteRepeatable(tween(22000), RepeatMode.Reverse), label = "cover drift"
                 ) else null
-            AsyncImage(image, contentDescription = null,
-                modifier = Modifier.matchParentSize().graphicsLayer {
-                    if (theme.look == ThemeLook.Motion) {
-                        scaleX = 1.16f
-                        scaleY = 1.16f
-                        translationX = (animation?.value ?: 0f) * size.width * .06f
+            AnimatedContent(
+                targetState = artwork.orEmpty(),
+                transitionSpec = {
+                    fadeIn(tween(850, easing = FastOutSlowInEasing)) togetherWith
+                        fadeOut(tween(850, easing = FastOutSlowInEasing))
+                },
+                modifier = Modifier.matchParentSize(),
+                label = "cover_backdrop_crossfade",
+            ) { targetArt ->
+                if (targetArt.isNotBlank()) {
+                    val image = remember(targetArt, context) {
+                        ImageRequest.Builder(context).data(targetArt).size(224).build()
                     }
-                }.blur(if (theme.look == ThemeLook.Motion) 34.dp else 48.dp),
-                contentScale = ContentScale.Crop, alpha = coverAlpha)
+                    AsyncImage(
+                        image,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                            if (theme.look == ThemeLook.Motion) {
+                                scaleX = 1.16f
+                                scaleY = 1.16f
+                                translationX = (animation?.value ?: 0f) * size.width * .06f
+                            }
+                        }.blur(if (theme.look == ThemeLook.Motion) 34.dp else 48.dp),
+                        contentScale = ContentScale.Crop,
+                        alpha = coverAlpha,
+                    )
+                }
+            }
         }
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
-            theme.background.copy(alpha = if (!performanceMode && ambientGlow && !artwork.isNullOrBlank()) .16f else .12f),
-            theme.background.copy(alpha = if (!performanceMode && ambientGlow && !artwork.isNullOrBlank()) .48f else .56f),
-            theme.background.copy(alpha = if (!performanceMode && ambientGlow && !artwork.isNullOrBlank()) .86f else 1f)
+            scrimBg.copy(alpha = if (!performanceMode && ambientGlow && !artwork.isNullOrBlank()) .16f else .12f),
+            scrimBg.copy(alpha = if (!performanceMode && ambientGlow && !artwork.isNullOrBlank()) .48f else .56f),
+            scrimBg.copy(alpha = if (!performanceMode && ambientGlow && !artwork.isNullOrBlank()) .86f else 1f)
         ))))
     }
 }

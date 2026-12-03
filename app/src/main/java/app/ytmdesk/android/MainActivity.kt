@@ -1032,7 +1032,9 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                     onClick = { vm.playShuffledCollection(state.downloads) }) { Text("随机播放全部下载") }
             }
             val rawShelves = if (onHome && submittedQuery == null) rawHomeShelves else emptyList()
-            val homeShelves = if (onHome && submittedQuery == null) orderedHomeShelves else emptyList()
+            val homeShelves = if (onHome && submittedQuery == null) {
+                orderedHomeShelves.filterNot { it.title in appOptions.hiddenHomeSections }
+            } else emptyList()
             val homeCardWidth = if (compactLandscape) {
                 when (appOptions.homeCardSize) {
                     "small" -> 96
@@ -1213,7 +1215,10 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                                         onClick = { editHomeOpen = true },
                                         modifier = if (compactLandscape) Modifier.height(28.dp) else Modifier,
                                         contentPadding = if (compactLandscape) PaddingValues(horizontal = 8.dp, vertical = 0.dp) else ButtonDefaults.TextButtonContentPadding,
-                                    ) { Text("编辑首页布局", fontSize = 12.sp) }
+                                    ) {
+                                        val hiddenCnt = appOptions.hiddenHomeSections.size
+                                        Text(if (hiddenCnt > 0) "管理分类 (已隐藏 $hiddenCnt)" else "管理首页分类", fontSize = 12.sp)
+                                    }
                                 }
                                 Surface(
                                     onClick = { editHomeOpen = true },
@@ -1625,40 +1630,71 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                             )
                         }
                     }
-                    if (currentTitles.size > 1) {
+                    val allManagedTitles = remember(currentTitles, appOptions.hiddenHomeSections) {
+                        currentTitles + appOptions.hiddenHomeSections.filterNot { it in currentTitles }
+                    }
+                    if (allManagedTitles.isNotEmpty()) {
                         HorizontalDivider()
-                        Text("首页栏目置顶与排序", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        currentTitles.forEachIndexed { idx, title ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("首页分类显示与排序", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            if (appOptions.hiddenHomeSections.isNotEmpty()) {
+                                TextButton(
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    onClick = { vm.preferences.update { it.copy(hiddenHomeSections = emptySet()) } },
+                                ) { Text("全部显示", fontSize = 12.sp) }
+                            }
+                        }
+                        allManagedTitles.forEach { title ->
+                            val visible = title !in appOptions.hiddenHomeSections
+                            val idx = currentTitles.indexOf(title)
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
-                                if (idx > 0) {
+                                Checkbox(
+                                    checked = visible,
+                                    onCheckedChange = { checked ->
+                                        vm.preferences.update { opts ->
+                                            val next = if (checked) opts.hiddenHomeSections - title else opts.hiddenHomeSections + title
+                                            opts.copy(hiddenHomeSections = next)
+                                        }
+                                    },
+                                )
+                                RawText(
+                                    title,
+                                    Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 13.sp,
+                                    color = if (visible) MaterialTheme.colorScheme.onSurface else Muted,
+                                )
+                                if (visible && idx >= 0 && currentTitles.size > 1) {
+                                    if (idx > 0) {
+                                        TextButton(
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                            onClick = {
+                                                val list = currentTitles.toMutableList()
+                                                list.add(0, list.removeAt(idx))
+                                                vm.preferences.update { it.copy(homeSectionOrder = list.joinToString("\n")) }
+                                            },
+                                        ) { Text("置顶", fontSize = 11.sp) }
+                                    }
                                     TextButton(
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        enabled = idx > 0,
+                                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
                                         onClick = {
                                             val list = currentTitles.toMutableList()
-                                            list.add(0, list.removeAt(idx))
+                                            list.add(idx - 1, list.removeAt(idx))
                                             vm.preferences.update { it.copy(homeSectionOrder = list.joinToString("\n")) }
                                         },
-                                    ) { Text("置顶", fontSize = 12.sp) }
+                                    ) { Text("↑") }
+                                    TextButton(
+                                        enabled = idx < currentTitles.lastIndex,
+                                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
+                                        onClick = {
+                                            val list = currentTitles.toMutableList()
+                                            list.add(idx + 1, list.removeAt(idx))
+                                            vm.preferences.update { it.copy(homeSectionOrder = list.joinToString("\n")) }
+                                        },
+                                    ) { Text("↓") }
                                 }
-                                TextButton(
-                                    enabled = idx > 0,
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                                    onClick = {
-                                        val list = currentTitles.toMutableList()
-                                        list.add(idx - 1, list.removeAt(idx))
-                                        vm.preferences.update { it.copy(homeSectionOrder = list.joinToString("\n")) }
-                                    },
-                                ) { Text("↑") }
-                                TextButton(
-                                    enabled = idx < currentTitles.lastIndex,
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                                    onClick = {
-                                        val list = currentTitles.toMutableList()
-                                        list.add(idx + 1, list.removeAt(idx))
-                                        vm.preferences.update { it.copy(homeSectionOrder = list.joinToString("\n")) }
-                                    },
-                                ) { Text("↓") }
                             }
                         }
                     }

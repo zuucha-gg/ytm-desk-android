@@ -93,7 +93,26 @@ internal class AppUpdateChecker(private val context: Context) {
                     return@withContext toInfo(obj, pre)
                 }
             }
-            // Pass 2: if Preview channel enabled, surface latest non-draft pre-release even if SemVer <= current
+            // Pass 2: fallback to /releases/latest in case GitHub /releases list index lags behind
+            runCatching {
+                val latestReq = Request.Builder()
+                    .url("https://api.github.com/repos/zuucha-gg/ytm-desk-android/releases/latest")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "YTM-Desk-Next-Android")
+                    .build()
+                http.newCall(latestReq).execute().use { lr ->
+                    if (lr.isSuccessful) {
+                        val obj = JSONObject(lr.body.string())
+                        if (!obj.optBoolean("draft", false)) {
+                            val tag = obj.optString("tag_name").trim()
+                            if (compareSemVer(parseSemVer(tag), cur) > 0) {
+                                return@withContext toInfo(obj, obj.optBoolean("prerelease", false))
+                            }
+                        }
+                    }
+                }
+            }
+            // Pass 3: if Preview channel enabled, surface latest non-draft pre-release even if SemVer <= current
             if (includeBeta) {
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)

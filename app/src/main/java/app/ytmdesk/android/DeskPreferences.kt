@@ -103,6 +103,7 @@ internal data class DeskOptions(
     val pinnedShortcuts: List<String> = emptyList(),
     val searchHistory: List<String> = emptyList(),
     val homeSectionOrder: String = "quick,shortcuts,home,recent,charts",
+    val hiddenHomeSections: Set<String> = emptySet(),
     val homeCardSize: String = "medium",
     val includeBetaUpdates: Boolean = false,
     val pureBlack: Boolean = false,
@@ -205,6 +206,7 @@ internal class DeskPreferences(context: Context) {
         pinnedShortcuts = prefs.getString("pinnedShortcuts", "").orEmpty().split('\n').filter { it.isNotBlank() },
         searchHistory = prefs.getString("searchHistory", "").orEmpty().split('\n').filter { it.isNotBlank() }.take(20),
         homeSectionOrder = prefs.getString("homeSectionOrder", "quick,shortcuts,home,recent,charts").orEmpty().ifBlank { "quick,shortcuts,home,recent,charts" },
+        hiddenHomeSections = prefs.getStringSet("hiddenHomeSections", emptySet()).orEmpty().toSet(),
         homeCardSize = prefs.getString("homeCardSize", "medium")?.takeIf { it in setOf("small", "medium", "large") } ?: "medium",
         includeBetaUpdates = prefs.getBoolean("includeBetaUpdates", false),
         pureBlack = prefs.getBoolean("pureBlack", false),
@@ -353,6 +355,7 @@ internal class DeskPreferences(context: Context) {
             .putString("pinnedShortcuts", options.pinnedShortcuts.joinToString("\n"))
             .putString("searchHistory", options.searchHistory.take(20).joinToString("\n"))
             .putString("homeSectionOrder", options.homeSectionOrder)
+            .putStringSet("hiddenHomeSections", options.hiddenHomeSections.toSet())
             .putString("homeCardSize", options.homeCardSize)
             .putBoolean("includeBetaUpdates", options.includeBetaUpdates)
             .putBoolean("pureBlack", options.pureBlack)
