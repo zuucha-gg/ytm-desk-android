@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: MusicCollection?,
     open: (MusicCollection) -> Unit, modifier: Modifier, initialCategory: LibraryCategory,
-    close: () -> Unit, signIn: () -> Unit, columns: Int = 2, compact: Boolean = false) {
+    close: () -> Unit, signIn: () -> Unit, openDownloads: () -> Unit = {}, columns: Int = 2, compact: Boolean = false) {
     val scope = rememberCoroutineScope()
     var category by remember(initialCategory) { mutableStateOf(initialCategory) }
     val uriHandler = LocalUriHandler.current
@@ -212,7 +212,7 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                         }
                     }
                     Surface(
-                        onClick = { category = LibraryCategory.Local },
+                        onClick = openDownloads,
                         shape = RoundedCornerShape(if (compact) 12.dp else 16.dp),
                         color = colors.surfaceVariant.copy(alpha = 0.5f),
                         modifier = Modifier.weight(1f),

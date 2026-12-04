@@ -1066,5 +1066,10 @@
   "横屏": "Landscape",
   "竖屏": "Portrait",
   "发现新版本": "New version available",
-  "跳过此版本": "Skip this version"
+  "跳过此版本": "Skip this version",
+  "被控服务（手机 / 电脑遥控本机）": "Remote control host (let PC / phone control this device)",
+  "授权音频权限或添加音乐文件夹后，可直接在此播放手机里的 MP3 / FLAC / M4A 等本地音频。": "Grant audio permission or add a music folder to play local MP3 / FLAC / M4A files directly here.",
+  "电脑待播清单 · %s 首": "PC Queue · %s tracks",
+  "房主待播清单 · %s 首": "Host Queue · %s tracks",
+  "重新同步": "Resync"
 }

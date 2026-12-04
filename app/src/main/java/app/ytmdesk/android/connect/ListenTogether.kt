@@ -59,6 +59,7 @@ data class ListenTogetherState(
     val pendingJoins: List<LtPendingJoin> = emptyList(),
     val pendingSuggestions: List<LtPendingSuggestion> = emptyList(),
     val currentTrack: LtTrackInfo? = null,
+    val queue: List<LtTrackInfo> = emptyList(),
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val volume: Float = 1f,
@@ -773,6 +774,7 @@ class ListenTogetherController(private val scope: CoroutineScope) {
                         hostId = rs?.hostId.orEmpty(),
                         users = rs?.users.orEmpty(),
                         currentTrack = rs?.currentTrack,
+                        queue = rs?.queue.orEmpty(),
                         isPlaying = rs?.isPlaying == true,
                         positionMs = posMs,
                         volume = rs?.volume ?: 1f,
@@ -815,6 +817,7 @@ class ListenTogetherController(private val scope: CoroutineScope) {
                         hostId = rs?.hostId ?: it.hostId,
                         users = rs?.users ?: it.users,
                         currentTrack = rs?.currentTrack ?: it.currentTrack,
+                        queue = rs?.queue?.takeIf { q -> q.isNotEmpty() } ?: it.queue,
                         isPlaying = rs?.isPlaying ?: it.isPlaying,
                         positionMs = posMs,
                         volume = rs?.volume ?: it.volume,
@@ -904,6 +907,7 @@ class ListenTogetherController(private val scope: CoroutineScope) {
             }
             "sync_playback" -> {
                 var action = ""; var tid = ""; var pos = 0L; var info: LtTrackInfo? = null
+                val q = ArrayList<LtTrackInfo>()
                 var vol = mutable.value.volume; var serverTime = 0L; var rev = 0L; var captured = 0L
                 r.readFields { f, wt, v, b, fv ->
                     when (f) {
@@ -911,6 +915,7 @@ class ListenTogetherController(private val scope: CoroutineScope) {
                         2 -> tid = b?.toString(Charsets.UTF_8).orEmpty()
                         3 -> pos = v
                         4 -> if (b != null) info = ListenTogetherProtocol.decodeTrack(b)
+                        6 -> if (b != null) q.add(ListenTogetherProtocol.decodeTrack(b))
                         8 -> if (wt == 5) vol = fv
                         9 -> serverTime = v
                         10 -> rev = v
@@ -931,6 +936,7 @@ class ListenTogetherController(private val scope: CoroutineScope) {
                     it.copy(
                         revision = if (rev > 0) rev else it.revision,
                         currentTrack = effTrack,
+                        queue = if (q.isNotEmpty()) q else it.queue,
                         isPlaying = nextPlaying,
                         positionMs = posMs,
                         volume = if (action == "set_volume") vol else it.volume,
@@ -943,6 +949,7 @@ class ListenTogetherController(private val scope: CoroutineScope) {
             }
             "sync_state" -> {
                 var info: LtTrackInfo? = null; var playing = false; var pos = 0L
+                val q = ArrayList<LtTrackInfo>()
                 var lastUpd = 0L; var vol = mutable.value.volume; var rev = 0L
                 r.readFields { f, wt, v, b, fv ->
                     when (f) {
@@ -950,6 +957,7 @@ class ListenTogetherController(private val scope: CoroutineScope) {
                         2 -> playing = v != 0L
                         3 -> pos = v
                         4 -> lastUpd = v
+                        5 -> if (b != null) q.add(ListenTogetherProtocol.decodeTrack(b))
                         6 -> if (wt == 5) vol = fv
                         7 -> rev = v
                     }
@@ -962,6 +970,7 @@ class ListenTogetherController(private val scope: CoroutineScope) {
                     it.copy(
                         revision = if (rev > 0) rev else it.revision,
                         currentTrack = effTrack,
+                        queue = if (q.isNotEmpty()) q else it.queue,
                         isPlaying = playing,
                         positionMs = posMs,
                         volume = vol,

@@ -131,8 +131,12 @@ object ConnectClient {
         val encrypted = Cipher.getInstance("AES/GCM/NoPadding").run {
             init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce)); updateAAD("ytm-connect-v1".toByteArray()); doFinal(request.toString().toByteArray())
         }
-        val response = post(host, "/connect/v1", nonce + encrypted, if (action == "status") 8000 else 35_000, binding.peer,
-            if (action == "lyrics-current" || action == "lyrics-cache-record") 6_100_000 else 65536)
+        val maxBytes = when (action) {
+            "lyrics-current", "lyrics-cache-record" -> 6_100_000
+            "queue" -> 2_097_152
+            else -> 65536
+        }
+        val response = post(host, "/connect/v1", nonce + encrypted, if (action == "status") 8000 else 35_000, binding.peer, maxBytes)
         require(response.size >= 29)
         val json = Cipher.getInstance("AES/GCM/NoPadding").run {
             init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, response.copyOfRange(0, 12))); updateAAD(nonce)

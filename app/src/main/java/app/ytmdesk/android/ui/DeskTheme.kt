@@ -6,17 +6,14 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Typeface
 import android.os.Build
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -30,6 +27,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,6 +88,8 @@ internal enum class DeskTheme(
     Minimal("minimal", "Minimal", 0xFF111114, 0xFF212126, 0xFFF2F2F5, ThemeLook.Minimal),
     Dynamic("dynamic-background", "Dynamic Background", 0xFF102124, 0xFF24464A, 0xFFCEFFF2, ThemeLook.Motion),
     Lucid("lucid", "Lucid", 0xFF151C2D, 0xFF363455, 0xFFE9E2FF, ThemeLook.Glass, tint = 0xFF556088),
+    LiquidGlassDark("liquid-glass-dark", "液态玻璃 · 深色", 0xFF0C1524, 0xFF192840, 0xFFA2CAFF, ThemeLook.Glass, tint = 0xFF526BA8, haloX = .24f),
+    LiquidGlassLight("liquid-glass-light", "液态玻璃 · 浅色", 0xFFDCE8F6, 0xFFF3F8FF, 0xFF2456A8, ThemeLook.Glass, tint = 0xFFD3BCF3, haloX = .78f),
     EvenBetter("even-better", "Even Better Lyrics Plus", 0xFF271827, 0xFF53394B, 0xFFFFE6CB, ThemeLook.Motion, tint = 0xFF754857),
     Neon("neon", "Neon Arcade", 0xFF130C23, 0xFF372157, 0xFFFF9CEC, group = ThemeGroup.Desk, tint = 0xFF102D39),
     Jade("jade", "Jade Garden", 0xFF101E19, 0xFF263E30, 0xFFD4E7AB, group = ThemeGroup.Desk, tint = 0xFF344E36, haloX = .18f),
@@ -119,13 +119,13 @@ internal enum class DeskTheme(
     val background = Color(base)
     val panel = Color(surface)
     val glow = Color(tint)
-    val light = look == ThemeLook.Light
+    val light = look == ThemeLook.Light || id == "liquid-glass-light"
     val text = if (light) Color(0xFF211F24) else Color(0xFFF7F5FC)
     val accentInk = if (light) Color.White else background
     val coverAlpha = when (look) {
         ThemeLook.Artwork -> .26f
         ThemeLook.Motion -> .54f
-        ThemeLook.Glass -> .24f
+        ThemeLook.Glass -> if (id == "liquid-glass-light") .36f else .48f
         else -> 0f
     }
 
@@ -165,16 +165,31 @@ internal enum class DeskTheme(
             else -> accent
         }
         val effectiveInk = if (useLight) Color.White else effectiveBg
+        val isGlass = look == ThemeLook.Glass
+        val glassSurface = if (isGlass) {
+            if (useLight) Color.White.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.11f)
+        } else effectivePanel
+        val glassSurfaceVariant = if (isGlass) {
+            if (useLight) Color.White.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.08f)
+        } else if (useLight) Color(0xFFF0EDF2) else lerp(effectivePanel, effectiveBg, .26f)
+        val glassSecondaryContainer = if (isGlass) {
+            if (useLight) Color.White.copy(alpha = 0.64f)
+            else Color.White.copy(alpha = 0.18f)
+        } else lerp(effectivePanel, effectiveAccent, .13f)
+        val glassOutlineVariant = if (isGlass) {
+            if (useLight) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.34f)
+        } else lerp(effectivePanel, effectiveText, .20f)
         return (if (useLight) lightColorScheme() else darkColorScheme()).copy(
             primary = effectiveAccent, onPrimary = effectiveInk,
-            primaryContainer = if (useLight) lerp(Color.White, effectiveAccent, .15f) else lerp(effectiveBg, effectivePanel, .78f),
+            primaryContainer = if (isGlass) glassSecondaryContainer else if (useLight) lerp(Color.White, effectiveAccent, .15f) else lerp(effectiveBg, effectivePanel, .78f),
             onPrimaryContainer = effectiveText,
             secondary = if (useLight) lerp(effectiveAccent, Color.Black, .18f) else lerp(effectiveAccent, Color.White, .32f),
-            secondaryContainer = lerp(effectivePanel, effectiveAccent, .13f), onSecondaryContainer = effectiveText,
-            background = effectiveBg, onBackground = effectiveText, surface = effectivePanel, onSurface = effectiveText,
-            surfaceVariant = if (useLight) Color(0xFFF0EDF2) else lerp(effectivePanel, effectiveBg, .26f),
-            onSurfaceVariant = if (useLight) Color(0xFF514D58) else lerp(effectiveAccent, Color(0xFFE2E2EB), .80f),
-            outline = lerp(effectivePanel, effectiveText, .37f), outlineVariant = lerp(effectivePanel, effectiveText, .20f),
+            secondaryContainer = glassSecondaryContainer, onSecondaryContainer = effectiveText,
+            background = effectiveBg, onBackground = effectiveText, surface = glassSurface, onSurface = effectiveText,
+            surfaceVariant = glassSurfaceVariant,
+            onSurfaceVariant = if (useLight) Color(0xFF3E4250) else lerp(effectiveAccent, Color(0xFFE8ECF7), .78f),
+            outline = if (isGlass) Color.White.copy(alpha = if (useLight) 0.65f else 0.34f) else lerp(effectivePanel, effectiveText, .37f),
+            outlineVariant = glassOutlineVariant,
         )
     }
 
@@ -253,8 +268,18 @@ internal enum class ThemeLook { Gradient, Hdr, Artwork, Light, Spotlight, Minima
 internal fun Modifier.deskGradient(theme: DeskTheme) = drawWithCache {
     val radius = if (theme.look == ThemeLook.Spotlight) .50f else .78f
     val glow = Brush.radialGradient(
-        listOf(theme.glow, theme.glow.copy(alpha = .31f), Color.Transparent),
+        listOf(theme.glow, theme.glow.copy(alpha = .35f), Color.Transparent),
         center = Offset(size.width * theme.haloX, size.height * .09f), radius = (size.maxDimension * radius).coerceAtLeast(1f))
+    val glassOrb2 = if (theme.look == ThemeLook.Glass) Brush.radialGradient(
+        listOf(theme.accent.copy(alpha = if (theme.light) .26f else .34f), Color.Transparent),
+        center = Offset(size.width * (1f - theme.haloX), size.height * .84f),
+        radius = (size.maxDimension * .72f).coerceAtLeast(1f),
+    ) else null
+    val glassSheen = if (theme.look == ThemeLook.Glass) Brush.linearGradient(
+        listOf(Color.White.copy(alpha = if (theme.light) .34f else .09f), Color.Transparent, Color.White.copy(alpha = if (theme.light) .18f else .04f)),
+        start = Offset(0f, 0f),
+        end = Offset(size.width, size.height),
+    ) else null
     val shade = Brush.linearGradient(listOf(theme.background, theme.panel, theme.background),
         start = Offset(size.width, 0f), end = Offset(0f, size.height))
     val scanlines = if (theme.look == ThemeLook.Terminal) Path().apply {
@@ -266,7 +291,9 @@ internal fun Modifier.deskGradient(theme: DeskTheme) = drawWithCache {
         if (theme.look == ThemeLook.Minimal) drawRect(theme.background)
         else {
             drawRect(shade)
-            drawRect(glow, alpha = if (theme.look == ThemeLook.Hdr) .83f else .62f)
+            drawRect(glow, alpha = if (theme.look == ThemeLook.Hdr) .83f else if (theme.look == ThemeLook.Glass) .82f else .62f)
+            if (glassOrb2 != null) drawRect(glassOrb2)
+            if (glassSheen != null) drawRect(glassSheen)
         }
         if (scanlines != null) drawPath(scanlines, theme.accent.copy(alpha = .075f), style = Stroke(1.dp.toPx()))
     }
@@ -328,6 +355,74 @@ internal fun rememberCoverAccentColor(artwork: String?, enabled: Boolean): Color
 }
 
 @Composable
+private fun CrossfadeBackdropImage(
+    artwork: String?,
+    sizePx: Int,
+    modifier: Modifier,
+    alpha: Float,
+) {
+    val context = LocalContext.current
+    val target = artwork.orEmpty()
+    var baseArt by remember { mutableStateOf(target) }
+    var incomingArt by remember { mutableStateOf<String?>(null) }
+    var incomingLoaded by remember { mutableStateOf(false) }
+    val incomingAlpha = remember { Animatable(0f) }
+
+    LaunchedEffect(target) {
+        if (target.isBlank()) return@LaunchedEffect
+        if (baseArt.isBlank()) {
+            baseArt = target
+            incomingArt = null
+            incomingLoaded = false
+            incomingAlpha.snapTo(0f)
+        } else if (target != baseArt && target != incomingArt) {
+            incomingLoaded = false
+            incomingAlpha.snapTo(0f)
+            incomingArt = target
+        }
+    }
+
+    LaunchedEffect(incomingArt, incomingLoaded) {
+        val next = incomingArt ?: return@LaunchedEffect
+        if (!incomingLoaded) return@LaunchedEffect
+        incomingAlpha.animateTo(1f, tween(850, easing = FastOutSlowInEasing))
+        baseArt = next
+        incomingArt = null
+        incomingLoaded = false
+        incomingAlpha.snapTo(0f)
+    }
+
+    Box(modifier) {
+        if (baseArt.isNotBlank()) {
+            val baseReq = remember(baseArt, sizePx, context) {
+                ImageRequest.Builder(context).data(baseArt).size(sizePx).build()
+            }
+            AsyncImage(
+                model = baseReq,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                alpha = alpha,
+            )
+        }
+        val next = incomingArt
+        if (!next.isNullOrBlank()) {
+            val nextReq = remember(next, sizePx, context) {
+                ImageRequest.Builder(context).data(next).size(sizePx).build()
+            }
+            AsyncImage(
+                model = nextReq,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                alpha = alpha * incomingAlpha.value,
+                onSuccess = { incomingLoaded = true },
+            )
+        }
+    }
+}
+
+@Composable
 internal fun DeskBackdrop(
     theme: DeskTheme,
     artwork: String?,
@@ -349,78 +444,46 @@ internal fun DeskBackdrop(
     )
     Box(modifier.deskGradient(theme)) {
         if (!performanceMode && ambientGlow) {
-            val context = LocalContext.current
             val breathe = if (moving && ValueAnimator.areAnimatorsEnabled())
                 rememberInfiniteTransition(label = "ambilight").animateFloat(
                     initialValue = 0.34f, targetValue = 0.50f,
                     animationSpec = infiniteRepeatable(tween(7000), RepeatMode.Reverse), label = "ambilight alpha"
                 ) else null
-            AnimatedContent(
-                targetState = artwork.orEmpty(),
-                transitionSpec = {
-                    fadeIn(tween(850, easing = FastOutSlowInEasing)) togetherWith
-                        fadeOut(tween(850, easing = FastOutSlowInEasing))
-                },
-                modifier = Modifier.matchParentSize(),
-                label = "ambilight_crossfade",
-            ) { targetArt ->
-                if (targetArt.isNotBlank()) {
-                    val ambilightImage = remember(targetArt, context) {
-                        ImageRequest.Builder(context).data(targetArt).size(160).build()
-                    }
-                    AsyncImage(
-                        ambilightImage,
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize().graphicsLayer {
-                            scaleX = 1.18f
-                            scaleY = 1.18f
-                        }.blur(56.dp),
-                        contentScale = ContentScale.Crop,
-                        alpha = breathe?.value ?: 0.38f,
-                    )
-                }
-            }
+            CrossfadeBackdropImage(
+                artwork = artwork,
+                sizePx = 160,
+                modifier = Modifier.matchParentSize().graphicsLayer {
+                    scaleX = 1.18f
+                    scaleY = 1.18f
+                }.blur(56.dp),
+                alpha = breathe?.value ?: 0.38f,
+            )
         }
         if (coverAlpha > 0f) {
-            val context = LocalContext.current
             val animation = if (theme.look == ThemeLook.Motion && moving && ValueAnimator.areAnimatorsEnabled())
                 rememberInfiniteTransition(label = "cover background").animateFloat(
                     initialValue = -1f, targetValue = 1f,
                     animationSpec = infiniteRepeatable(tween(22000), RepeatMode.Reverse), label = "cover drift"
                 ) else null
-            AnimatedContent(
-                targetState = artwork.orEmpty(),
-                transitionSpec = {
-                    fadeIn(tween(850, easing = FastOutSlowInEasing)) togetherWith
-                        fadeOut(tween(850, easing = FastOutSlowInEasing))
-                },
-                modifier = Modifier.matchParentSize(),
-                label = "cover_backdrop_crossfade",
-            ) { targetArt ->
-                if (targetArt.isNotBlank()) {
-                    val image = remember(targetArt, context) {
-                        ImageRequest.Builder(context).data(targetArt).size(224).build()
+            CrossfadeBackdropImage(
+                artwork = artwork,
+                sizePx = 224,
+                modifier = Modifier.matchParentSize().graphicsLayer {
+                    if (theme.look == ThemeLook.Motion) {
+                        scaleX = 1.16f
+                        scaleY = 1.16f
+                        translationX = (animation?.value ?: 0f) * size.width * .06f
                     }
-                    AsyncImage(
-                        image,
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize().graphicsLayer {
-                            if (theme.look == ThemeLook.Motion) {
-                                scaleX = 1.16f
-                                scaleY = 1.16f
-                                translationX = (animation?.value ?: 0f) * size.width * .06f
-                            }
-                        }.blur(if (theme.look == ThemeLook.Motion) 34.dp else 48.dp),
-                        contentScale = ContentScale.Crop,
-                        alpha = coverAlpha,
-                    )
-                }
-            }
+                }.blur(if (theme.look == ThemeLook.Motion) 34.dp else 48.dp),
+                alpha = coverAlpha,
+            )
         }
+        val isGlass = theme.look == ThemeLook.Glass
+        val hasArt = !performanceMode && ambientGlow && !artwork.isNullOrBlank()
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
-            scrimBg.copy(alpha = if (!performanceMode && ambientGlow && !artwork.isNullOrBlank()) .16f else .12f),
-            scrimBg.copy(alpha = if (!performanceMode && ambientGlow && !artwork.isNullOrBlank()) .48f else .56f),
-            scrimBg.copy(alpha = if (!performanceMode && ambientGlow && !artwork.isNullOrBlank()) .86f else 1f)
+            scrimBg.copy(alpha = if (isGlass) .08f else if (hasArt) .16f else .12f),
+            scrimBg.copy(alpha = if (isGlass) .28f else if (hasArt) .48f else .56f),
+            scrimBg.copy(alpha = if (isGlass) .60f else if (hasArt) .86f else 1f)
         ))))
     }
 }

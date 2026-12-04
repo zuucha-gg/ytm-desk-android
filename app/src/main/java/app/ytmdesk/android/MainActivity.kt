@@ -928,7 +928,9 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
         } else if (route.startsWith("library:")) {
             LibraryBrowser(vm, state, collection, openCollection, Modifier.weight(1f), libraryCategory,
                 close = { if (collection != null) collectionTrail = collectionTrail.dropLast(1) else { library = false; if (tab == "音乐库") tab = "首页" } },
-                signIn = { accountMenu = true }, columns = window.collectionColumns, compact = compactLandscape)
+                signIn = { accountMenu = true },
+                openDownloads = { collectionTrail = emptyList(); library = false; tab = "最近"; downloads = true },
+                columns = window.collectionColumns, compact = compactLandscape)
         } else if (route == "tab:explore") {
             ExploreBrowser(vm, exploreSection, { exploreSection = it }, play = { track, _ ->
                 if (state.ready && (!devices.busy || devices.selectingTrack)) vm.playRelated(track)
@@ -1013,7 +1015,25 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                     }
                 } else Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(20.dp))
             }
-            if (tab == "队列" && devices.connected != null) TextButton(onClick = vm::refreshRemoteQueue, enabled = !devices.busy) { Text("刷新电脑队列") }
+            if (tab == "队列" && devices.connected != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("电脑待播清单 · ${devices.queue.size} 首", color = Muted, fontSize = 13.sp)
+                    TextButton(onClick = vm::refreshRemoteQueue) { Text("刷新电脑队列") }
+                }
+            } else if (tab == "队列" && listenTogether.role == app.ytmdesk.android.connect.LtRole.GUEST && listenTogether.connected) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("房主待播清单 · ${listenTogether.queue.size} 首", color = Muted, fontSize = 13.sp)
+                    TextButton(onClick = vm::ltRequestSync) { Text("重新同步") }
+                }
+            }
             if (tab == "最近") LazyRow(
                 Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = if (compactLandscape) 12.dp else 20.dp, vertical = if (compactLandscape) 2.dp else 0.dp),
@@ -1367,7 +1387,15 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                             compact = compactLandscape,
                         )
                     }
-                    if (tracks.isEmpty() && !state.loading && homeShelves.isEmpty() && visibleCollections.isEmpty() && searchMeta.topResult == null && (!onHome || state.error == null || searchScope != "online")) item {
+                    val isLtGuestQueue = tab == "队列" && devices.connected == null &&
+                        listenTogether.role == app.ytmdesk.android.connect.LtRole.GUEST &&
+                        listenTogether.connected && listenTogether.queue.isNotEmpty()
+                    val queueOrTracksEmpty = when {
+                        tab == "队列" && devices.connected != null -> devices.queue.isEmpty()
+                        isLtGuestQueue -> false
+                        else -> tracks.isEmpty()
+                    }
+                    if (queueOrTracksEmpty && !state.loading && homeShelves.isEmpty() && visibleCollections.isEmpty() && searchMeta.topResult == null && (!onHome || state.error == null || searchScope != "online")) item {
                         Column(Modifier.padding(16.dp)) {
                             Text(when {
                                 tab == "队列" -> "还没有待播放的歌曲"
@@ -1384,6 +1412,20 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text((entry.index + 1).toString(), Modifier.width(32.dp), color = Muted)
                                 TrackRow(entry.track, entry.selected, !devices.busy || devices.selectingTrack) { vm.playRemoteQueue(entry) }
+                            }
+                        }
+                    } else if (isLtGuestQueue) {
+                        itemsIndexed(listenTogether.queue, key = { idx, t -> "lt:$idx:${t.id}" }) { idx, ltTrack ->
+                            val track = Track(
+                                ltTrack.id,
+                                ltTrack.title.ifBlank { ltTrack.id },
+                                ltTrack.artist,
+                                ltTrack.thumbnail.ifBlank { "https://i.ytimg.com/vi/${ltTrack.id}/hqdefault.jpg" },
+                            )
+                            val isCurrent = listenTogether.currentTrack?.id == ltTrack.id || state.current?.id == ltTrack.id
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text((idx + 1).toString(), Modifier.width(32.dp), color = Muted)
+                                TrackRow(track, isCurrent, enabled = false) {}
                             }
                         }
                     } else itemsIndexed(tracks, key = { idx, t -> if (tab == "队列") "q:$idx:${t.id}" else t.id }) { idx, track ->
@@ -1837,12 +1879,17 @@ private fun DeskNavigation(
     val colors = MaterialTheme.colorScheme
     val items = listOf("首页" to Glyph.Home, "探索" to Glyph.Search, "音乐库" to Glyph.Library, "最近" to Glyph.History,
         "队列" to Glyph.Queue, "设备" to Glyph.Device)
-    val frame = RoundedCornerShape(17.dp)
+    val isGlassNav = colors.surface.alpha < 0.7f
+    val frame = RoundedCornerShape(if (isGlassNav) 26.dp else 17.dp)
+    val glassBorder = if (isGlassNav) Brush.linearGradient(
+        listOf(Color.White.copy(alpha = 0.58f), Color.White.copy(alpha = 0.12f), Color.White.copy(alpha = 0.36f))
+    ) else null
     if (vertical) {
         Column(
             modifier.padding(horizontal = if (compactRail) 6.dp else 10.dp, vertical = if (compactRail) 6.dp else 8.dp)
                 .clip(frame)
-                .background(colors.surface.copy(alpha = .8f))
+                .background(if (isGlassNav) colors.surface else colors.surface.copy(alpha = .8f))
+                .then(if (glassBorder != null) Modifier.border(1.dp, glassBorder, frame) else Modifier)
                 .verticalScroll(rememberScrollState())
                 .padding(if (compactRail) 4.dp else 6.dp),
             verticalArrangement = Arrangement.spacedBy(if (compactRail) 2.dp else 3.dp),
@@ -1886,8 +1933,12 @@ private fun DeskNavigation(
             }
         }
     } else {
-        Row(modifier.padding(horizontal = 10.dp, vertical = 5.dp).clip(frame)
-            .background(colors.surface.copy(alpha = .80f)), horizontalArrangement = Arrangement.SpaceEvenly) {
+        Row(
+            modifier.padding(horizontal = 10.dp, vertical = 5.dp).clip(frame)
+                .background(if (isGlassNav) colors.surface else colors.surface.copy(alpha = .80f))
+                .then(if (glassBorder != null) Modifier.border(1.dp, glassBorder, frame) else Modifier),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
             items.forEach { (label, icon) ->
                 val selected = active == label
                 val color by animateColorAsState(if (selected) Accent else Muted, tween(200), label = "nav_h_color")

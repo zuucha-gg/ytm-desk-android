@@ -325,6 +325,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     internal val desktopLyricsSync = desktopLyricsSyncMutable.asStateFlow()
     private var pairingJob: Job? = null
     private var remoteActionJob: Job? = null
+    private var remoteQueueJob: Job? = null
     private data class RemoteAction(val action: String, val id: String?, val value: Long?) {
         val selectsTrack get() = action == "play-track" || action == "queue-play"
     }
@@ -1740,7 +1741,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             (cur.position + ((now - cur.sampledAt) * cur.playbackRate).toLong()).coerceAtLeast(0L)
         } else cur.position
         val info = LtTrackInfo(track.id, track.title, track.artist, durationMs = cur.duration, thumbnail = track.artwork)
-        val queueInfo = cur.queue.take(50).filter { it.id.matches(Regex("[A-Za-z0-9_-]{11}")) }
+        val queueInfo = cur.queue.take(200).filter { it.id.matches(Regex("[A-Za-z0-9_-]{11}")) }
             .map { LtTrackInfo(it.id, it.title, it.artist, thumbnail = it.artwork) }
         listenTogetherController.sendPlaybackAction(action, track.id, pos, info, queueInfo, cur.volume)
         if (!cur.playing && action == "change_track") {
@@ -2054,6 +2055,8 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         desktopLyricsSyncMutable.value = DesktopLyricsSyncState()
         remoteActionJob?.cancel()
         remoteActionJob = null
+        remoteQueueJob?.cancel()
+        remoteQueueJob = null
         queuedRemoteTrack = null
         desk.presence.remote = false
         binding = null
@@ -2263,7 +2266,24 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refreshRemoteQueue() { if (isRemote()) remoteCommand("queue") }
+    fun refreshRemoteQueue() {
+        val host = devicesMutable.value.connected ?: return
+        val credentials = binding ?: return
+        remoteQueueJob?.cancel()
+        remoteQueueJob = viewModelScope.launch {
+            val started = System.nanoTime()
+            try {
+                val response = ConnectClient.command(host, credentials, "queue")
+                Diagnostics.record("connect.command.ok", operation = "queue", elapsedMs = (System.nanoTime() - started) / 1_000_000)
+                if (devicesMutable.value.connected?.id == host.id) applyRemote(response)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Diagnostics.record("connect.command.failed", e, operation = "queue",
+                    elapsedMs = (System.nanoTime() - started) / 1_000_000, includeNetwork = true)
+            }
+        }
+    }
     fun playRemoteQueue(entry: RemoteQueueEntry) { remoteCommand("queue-play", id = entry.track.id, value = entry.index.toLong()) }
     private fun remoteCommand(action: String, id: String? = null, value: Long? = null) {
         if (devicesMutable.value.connected == null) return
@@ -2326,6 +2346,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         }
         val id = snapshot.optString("id")
         val track = if (id.matches(Regex("[A-Za-z0-9_-]{11}"))) Track(id, snapshot.optString("title"), snapshot.optString("artist"), "https://i.ytimg.com/vi/$id/hqdefault.jpg") else null
+        val trackChanged = mutable.value.current?.id != id
         mutable.update { prev ->
             val same = prev.current?.id == id
             prev.copy(
@@ -2349,6 +2370,9 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                 playbackRate = snapshot.optDouble("rate", 1.0).takeIf { it in 0.25..4.0 } ?: 1.0, remotePlayback = true,
                 buffering = false, resolvingAudio = false, playbackError = null,
             )
+        }
+        if ((trackChanged || devicesMutable.value.queue.isEmpty()) && remoteQueueJob?.isActive != true) {
+            refreshRemoteQueue()
         }
     }
     private suspend fun fetchLyrics(track: Track, saveResult: Boolean) {
