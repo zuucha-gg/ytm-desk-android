@@ -1071,5 +1071,6 @@
   "授权音频权限或添加音乐文件夹后，可直接在此播放手机里的 MP3 / FLAC / M4A 等本地音频。": "Grant audio permission or add a music folder to play local MP3 / FLAC / M4A files directly here.",
   "电脑待播清单 · %s 首": "PC Queue · %s tracks",
   "房主待播清单 · %s 首": "Host Queue · %s tracks",
-  "重新同步": "Resync"
+  "重新同步": "Resync",
+  "在歌单内搜索歌曲或歌手…": "Filter songs or artists in playlist…"
 }

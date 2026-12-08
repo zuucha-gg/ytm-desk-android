@@ -100,8 +100,17 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
             scope.launch { load() }
         }
     }
+    var filterText by remember(collection?.key) { mutableStateOf("") }
+    var autoPagesLoaded by remember(collection?.key) { mutableIntStateOf(0) }
     LaunchedEffect(collection?.key, category, vm.librarySignedIn, options.localMusicFolders) {
         if (collection != null || vm.librarySignedIn || isLocal) load()
+    }
+    LaunchedEffect(collection?.key, page?.continuation, busy) {
+        val nextTok = page?.continuation ?: return@LaunchedEffect
+        if (collection != null && !busy && autoPagesLoaded < 15) {
+            autoPagesLoaded++
+            load(nextTok)
+        }
     }
     LaunchedEffect(collection?.key, shuffleRequested, state.remotePlayback) {
         if (collection == null || !shuffleRequested) return@LaunchedEffect
@@ -186,6 +195,10 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
         val collections = remember(rawCollections, pinnedOrder) {
             if (pinnedOrder.isEmpty()) rawCollections
             else rawCollections.sortedBy { pinnedOrder[it.id] ?: Int.MAX_VALUE }
+        }
+        val visibleSongs = remember(songs, filterText) {
+            val q = filterText.trim().lowercase()
+            if (q.isEmpty()) songs else songs.filter { it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) }
         }
         LazyColumn(
             Modifier.weight(1f),
@@ -383,14 +396,29 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                     TextButton(onClick = { scope.launch { load() } }) { Text(LocalDeskStrings.current("重新加载")) }
             }
             if (collection != null && songs.isNotEmpty()) item("track-list-title") {
-                BrowseSectionTitle(if (rows?.continuation == null) "歌曲 · ${songs.size} 首" else "歌曲", compact = compact)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BrowseSectionTitle(
+                        if (filterText.isNotBlank()) "歌曲 · ${visibleSongs.size} / ${songs.size} 首"
+                        else if (rows?.continuation == null) "歌曲 · ${songs.size} 首"
+                        else "歌曲 · ${songs.size} 首…",
+                        compact = compact,
+                    )
+                    OutlinedTextField(
+                        value = filterText,
+                        onValueChange = { filterText = it.take(80) },
+                        singleLine = true,
+                        placeholder = { Text(LocalDeskStrings.current("在歌单内搜索歌曲或歌手…"), fontSize = 13.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(999.dp),
+                    )
+                }
             }
-            itemsIndexed(songs, key = { _, song -> song.id }) { index, song ->
+            itemsIndexed(visibleSongs, key = { _, song -> song.id }) { index, song ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (collection != null) Text("${index + 1}", Modifier.width(30.dp),
                         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                     Box(Modifier.weight(1f)) {
-                        TrackRow(song, song.id == state.current?.id, state.ready && !shuffleRequested) { vm.play(song, songs) }
+                        TrackRow(song, song.id == state.current?.id, state.ready && !shuffleRequested) { vm.play(song, visibleSongs) }
                     }
                     val entryId = rows?.playlistEntryIds?.get(song.id)
                     if (collection != null && rows?.editable == true && entryId != null && vm.librarySignedIn) {

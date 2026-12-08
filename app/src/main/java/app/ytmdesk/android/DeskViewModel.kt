@@ -368,14 +368,31 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                 val ip = resolvePcIp()
                 if (ip != null && !isRemote()) {
                     val info = app.ytmdesk.android.connect.LanHubClient.fetchHandoff(ip)
-                    if (info != null && info.playing && info.songId.isNotBlank() && info.songId != dismissedHandoffSongId) {
-                        val sameLocalPlaying = state.value.playing && state.value.current?.id == info.songId
-                        lanHandoffMutable.value = if (sameLocalPlaying) null else info
+                    if (info != null && info.songId.isNotBlank() && info.songId != dismissedHandoffSongId) {
+                        val cur = state.value.current
+                        val sameLocal = cur?.id == info.songId
+                        if (cur == null && controller != null) {
+                            // Auto-preload PC's current song & queue (paused) into empty phone player bar
+                            val qTracks = info.queue.map {
+                                Track(it.id, it.title.ifBlank { it.id }, it.artist, it.artwork.ifBlank { "https://i.ytimg.com/vi/${it.id}/hqdefault.jpg" })
+                            }.ifEmpty {
+                                listOf(Track(info.songId, info.title.ifBlank { "PC Track" }, info.artist, info.artwork.ifBlank { "https://i.ytimg.com/vi/${info.songId}/hqdefault.jpg" }))
+                            }
+                            val idx = qTracks.indexOfFirst { it.id == info.songId }.coerceAtLeast(0)
+                            withContext(Dispatchers.Main) {
+                                controller?.setMediaItems(qTracks.map { it.mediaItem() }, idx, info.positionMs)
+                                controller?.prepare()
+                                controller?.pause()
+                            }
+                            lanHandoffMutable.value = if (info.playing) info else null
+                        } else {
+                            lanHandoffMutable.value = if (sameLocal && state.value.playing) null else info
+                        }
                     } else {
                         lanHandoffMutable.value = null
                     }
                     val now = System.currentTimeMillis()
-                    if (info != null && now - lastAutoSyncAtMs > 5 * 60_000L) {
+                    if (info != null && now - lastAutoSyncAtMs > 20_000L) {
                         lastAutoSyncAtMs = now
                         launch { performLanSync(ip, silent = true) }
                     }
@@ -395,10 +412,16 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     fun handoffFromPc() {
         val info = lanHandoffMutable.value ?: return
         val player = controller ?: return
-        val track = Track(info.songId, info.title.ifBlank { "PC Track" }, info.artist, info.artwork)
+        val qTracks = info.queue.map {
+            Track(it.id, it.title.ifBlank { it.id }, it.artist, it.artwork.ifBlank { "https://i.ytimg.com/vi/${it.id}/hqdefault.jpg" })
+        }.ifEmpty {
+            listOf(Track(info.songId, info.title.ifBlank { "PC Track" }, info.artist, info.artwork.ifBlank { "https://i.ytimg.com/vi/${info.songId}/hqdefault.jpg" }))
+        }
+        val idx = qTracks.indexOfFirst { it.id == info.songId }.coerceAtLeast(0)
+        val track = qTracks[idx]
         lanHandoffMutable.value = null
         pcKaraokeActiveMutable.value = false
-        player.setMediaItems(listOf(track.mediaItem()), 0, info.positionMs)
+        player.setMediaItems(qTracks.map { it.mediaItem() }, idx, info.positionMs)
         player.prepare()
         player.play()
         mutable.update { it.copy(offlineNotice = "已接力电脑播放：${track.title}") }
@@ -509,10 +532,32 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun performLanSync(ip: String, silent: Boolean) {
         if (!silent) lanSyncMessageMutable.value = "正在与电脑双向合并置顶、屏蔽歌手与歌词校准…"
         val opts = preferences.state.value
+        val cur = state.value
+        val curTrack = cur.current?.takeIf { it.id.matches(Regex("[A-Za-z0-9_-]{11}")) }
+        val localPlayback = curTrack?.let { tr ->
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val posMs = if (cur.playing && cur.sampledAt > 0L) {
+                (cur.position + ((nowMs - cur.sampledAt) * cur.playbackRate).toLong()).coerceAtLeast(0L)
+            } else cur.position.coerceAtLeast(0L)
+            app.ytmdesk.android.connect.LastPlaybackSync(
+                songId = tr.id,
+                title = tr.title,
+                artist = tr.artist,
+                artwork = tr.artwork,
+                positionMs = posMs,
+                durationMs = cur.duration.coerceAtLeast(0L),
+                updatedAt = System.currentTimeMillis() / 1000L,
+                deviceName = "android",
+                queue = cur.queue.filter { it.id.matches(Regex("[A-Za-z0-9_-]{11}")) }.take(100).map {
+                    app.ytmdesk.android.connect.SyncTrackInfo(it.id, it.title, it.artist, it.artwork)
+                },
+            )
+        }
         val payload = app.ytmdesk.android.connect.LanSyncVaultPayload(
             pinnedIds = opts.pinnedShortcuts,
             blockedArtists = opts.blockedArtists.toList(),
             lyricOffsets = emptyMap(),
+            lastPlayback = localPlayback,
         )
         val merged = app.ytmdesk.android.connect.LanHubClient.syncVault(ip, payload)
         if (merged == null) {

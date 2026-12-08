@@ -10,6 +10,25 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+internal data class SyncTrackInfo(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val artwork: String,
+)
+
+internal data class LastPlaybackSync(
+    val songId: String,
+    val title: String,
+    val artist: String,
+    val artwork: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val updatedAt: Long,
+    val deviceName: String,
+    val queue: List<SyncTrackInfo> = emptyList(),
+)
+
 internal data class PcHandoffInfo(
     val hostIp: String,
     val hostName: String,
@@ -21,12 +40,14 @@ internal data class PcHandoffInfo(
     val positionMs: Long,
     val durationMs: Long,
     val karaokeReady: Boolean,
+    val queue: List<SyncTrackInfo> = emptyList(),
 )
 
 internal data class LanSyncVaultPayload(
     val pinnedIds: List<String>,
     val blockedArtists: List<String>,
     val lyricOffsets: Map<String, Double>,
+    val lastPlayback: LastPlaybackSync? = null,
 )
 
 internal object LanHubClient {
@@ -67,6 +88,7 @@ internal object LanHubClient {
                 if (body.isBlank()) return@use null
                 val json = JSONObject(body)
                 val songId = json.optString("songId")
+                val queue = parseSyncQueue(json.optJSONArray("queue"))
                 PcHandoffInfo(
                     hostIp = hostIp,
                     hostName = json.optString("hostName").ifBlank { "YTM Desk PC" },
@@ -78,9 +100,45 @@ internal object LanHubClient {
                     positionMs = (json.optDouble("position", 0.0) * 1000.0).toLong().coerceAtLeast(0L),
                     durationMs = (json.optDouble("duration", 0.0) * 1000.0).toLong().coerceAtLeast(0L),
                     karaokeReady = json.optBoolean("karaokeReady", false),
+                    queue = queue,
                 )
             }
         }.getOrNull()
+    }
+
+    private fun parseSyncQueue(arr: JSONArray?): List<SyncTrackInfo> = buildList {
+        if (arr == null) return@buildList
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id")
+            if (id.length == 11) {
+                add(
+                    SyncTrackInfo(
+                        id = id,
+                        title = o.optString("title"),
+                        artist = o.optString("artist"),
+                        artwork = o.optString("artwork"),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun parseLastPlayback(obj: JSONObject?): LastPlaybackSync? {
+        if (obj == null) return null
+        val songId = obj.optString("songId")
+        if (songId.length != 11) return null
+        return LastPlaybackSync(
+            songId = songId,
+            title = obj.optString("title"),
+            artist = obj.optString("artist"),
+            artwork = obj.optString("artwork"),
+            positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
+            durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+            updatedAt = obj.optLong("updatedAt", 0L),
+            deviceName = obj.optString("deviceName"),
+            queue = parseSyncQueue(obj.optJSONArray("queue")),
+        )
     }
 
     suspend fun syncVault(hostIp: String, local: LanSyncVaultPayload): LanSyncVaultPayload? =
@@ -96,6 +154,31 @@ internal object LanHubClient {
                     })
                     .put("customEqPresets", JSONObject())
                     .put("recapPlayCounts", JSONObject())
+                local.lastPlayback?.let { lp ->
+                    val qArr = JSONArray()
+                    lp.queue.take(100).forEach { t ->
+                        qArr.put(
+                            JSONObject()
+                                .put("id", t.id)
+                                .put("title", t.title)
+                                .put("artist", t.artist)
+                                .put("artwork", t.artwork),
+                        )
+                    }
+                    payload.put(
+                        "lastPlayback",
+                        JSONObject()
+                            .put("songId", lp.songId)
+                            .put("title", lp.title)
+                            .put("artist", lp.artist)
+                            .put("artwork", lp.artwork)
+                            .put("positionMs", lp.positionMs)
+                            .put("durationMs", lp.durationMs)
+                            .put("updatedAt", lp.updatedAt)
+                            .put("deviceName", lp.deviceName)
+                            .put("queue", qArr),
+                    )
+                }
                 val req = Request.Builder()
                     .url("http://$hostIp:$PORT/api/v1/sync")
                     .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -130,7 +213,8 @@ internal object LanHubClient {
                             }
                         }
                     }
-                    LanSyncVaultPayload(pins, blocked, offsets)
+                    val lp = parseLastPlayback(merged.optJSONObject("lastPlayback"))
+                    LanSyncVaultPayload(pins, blocked, offsets, lp)
                 }
             }.getOrNull()
         }

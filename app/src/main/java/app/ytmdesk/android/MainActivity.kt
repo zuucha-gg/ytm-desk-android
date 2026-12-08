@@ -42,7 +42,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -576,7 +579,15 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
             else -> resetSearch()
         }
     }
-    CompositionLocalProvider(LocalContextMenu provides ctxController) {
+    CompositionLocalProvider(
+        LocalContextMenu provides ctxController,
+        LocalTrackQuickAction provides { track, action, qIdx ->
+            when (action) {
+                "next" -> vm.enqueueNext(track)
+                "remove" -> if (qIdx != null) vm.removeFromQueue(qIdx)
+            }
+        },
+    ) {
     Box(Modifier.fillMaxSize()) {
     DeskBackdrop(
         theme,
@@ -1488,10 +1499,31 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                     animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
                     label = "mini_progress",
                 )
+                var miniDragX by remember { mutableFloatStateOf(0f) }
                 @OptIn(ExperimentalFoundationApi::class)
                 Column(Modifier.padding(horizontal = 10.dp).clip(shape)
+                    .graphicsLayer { translationX = miniDragX * 0.35f }
                     .background(Brush.horizontalGradient(listOf(colors.surfaceVariant, colors.surface)))
                     .border(1.dp, colors.outlineVariant.copy(alpha = 0.25f), shape)
+                    .pointerInput(track.id, devices.busy) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (!devices.busy) {
+                                    if (miniDragX < -90f) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        vm.next()
+                                    } else if (miniDragX > 90f) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        vm.previous()
+                                    }
+                                }
+                                miniDragX = 0f
+                            },
+                            onDragCancel = { miniDragX = 0f },
+                        ) { _, dragAmount ->
+                            miniDragX = (miniDragX + dragAmount).coerceIn(-160f, 160f)
+                        }
+                    }
                     .combinedClickable(
                         onClick = { expanded = true },
                         onLongClick = {
@@ -2773,26 +2805,71 @@ private fun Cover(track: Track, modifier: Modifier, corner: Int = 6) {
     AsyncImage(track.artwork, "${track.title} 封面", modifier.clip(RoundedCornerShape(corner.dp)).background(Panel), contentScale = ContentScale.Crop)
 }
 
+internal val LocalTrackQuickAction = staticCompositionLocalOf<((Track, String, Int?) -> Unit)?> { null }
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TrackRow(track: Track, selected: Boolean, enabled: Boolean, queueIndex: Int? = null, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val ctxMenu = LocalContextMenu.current
+    val quickAction = LocalTrackQuickAction.current
     val haptics = LocalHapticFeedback.current
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-        .background(if (selected) colors.primaryContainer else colors.surface.copy(alpha = .50f))
-        .combinedClickable(
-            enabled = enabled,
-            onClick = click,
-            onLongClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                ctxMenu.openTrack(track, queueIndex)
-            },
-        ).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Cover(track, Modifier.size(52.dp))
-        Column(Modifier.weight(1f).padding(start = 14.dp)) {
-            RawText(track.title, color = if (selected) Accent else Ink, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-            RawText(track.artist, color = colors.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    var dragX by remember(track.id, queueIndex) { mutableFloatStateOf(0f) }
+    val showNextHint = dragX > 36f
+    val showRemoveHint = queueIndex != null && dragX < -36f
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))) {
+        if (showNextHint || showRemoveHint) {
+            Row(
+                Modifier.matchParentSize()
+                    .background(if (showNextHint) colors.primaryContainer else colors.errorContainer)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (showNextHint) Arrangement.Start else Arrangement.End,
+            ) {
+                Text(
+                    if (showNextHint) "下一首播放" else "移除",
+                    color = if (showNextHint) colors.onPrimaryContainer else colors.onErrorContainer,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth()
+            .graphicsLayer { translationX = dragX * 0.55f }
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) colors.primaryContainer else colors.surface.copy(alpha = .50f))
+            .pointerInput(track.id, queueIndex, enabled) {
+                if (!enabled || quickAction == null) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (dragX > 110f) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            quickAction(track, "next", queueIndex)
+                        } else if (queueIndex != null && dragX < -110f) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            quickAction(track, "remove", queueIndex)
+                        }
+                        dragX = 0f
+                    },
+                    onDragCancel = { dragX = 0f },
+                ) { _, dragAmount ->
+                    val minDrag = if (queueIndex != null) -160f else 0f
+                    dragX = (dragX + dragAmount).coerceIn(minDrag, 160f)
+                }
+            }
+            .combinedClickable(
+                enabled = enabled,
+                onClick = click,
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    ctxMenu.openTrack(track, queueIndex)
+                },
+            ).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Cover(track, Modifier.size(52.dp))
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                RawText(track.title, color = if (selected) Accent else Ink, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                RawText(track.artist, color = colors.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
