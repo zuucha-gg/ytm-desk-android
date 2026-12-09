@@ -6,8 +6,8 @@ android {
         applicationId = "app.ytmdesk.android.rewrite"
         minSdk = 26
         targetSdk = 36
-        versionCode = 60
-        versionName = "1.1.3"
+        versionCode = 61
+        versionName = "1.1.4"
     }
     buildFeatures { compose = true }
     providers.gradleProperty("bundledLyricsDir").orNull?.let { directory ->
