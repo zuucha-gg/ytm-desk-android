@@ -90,6 +90,10 @@ internal enum class DeskTheme(
     Lucid("lucid", "Lucid", 0xFF151C2D, 0xFF363455, 0xFFE9E2FF, ThemeLook.Glass, tint = 0xFF556088),
     LiquidGlassDark("liquid-glass-dark", "液态玻璃 · 深色", 0xFF0C1524, 0xFF192840, 0xFFA2CAFF, ThemeLook.Glass, tint = 0xFF526BA8, haloX = .24f),
     LiquidGlassLight("liquid-glass-light", "液态玻璃 · 浅色", 0xFFDCE8F6, 0xFFF3F8FF, 0xFF2456A8, ThemeLook.Glass, tint = 0xFFD3BCF3, haloX = .78f),
+    AirGlass("air-glass", "空气玻璃 · 浅色", 0xFFEDF0F4, 0xFFFFFFFF, 0xFF0E0E11, ThemeLook.Glass, tint = 0xFFDFE8F2, haloX = .22f),
+    AirGlassDark("air-glass-dark", "空气玻璃 · 深色", 0xFF0E1014, 0xFF1A1C22, 0xFFF5F6F8, ThemeLook.Glass, tint = 0xFF1D2633, haloX = .22f),
+    WarmIvory("warm-ivory", "象牙陶土 · 浅色", 0xFFF6F4EE, 0xFFFFFFFF, 0xFF141413, ThemeLook.Light, tint = 0xFFECE9DF),
+    WarmIvoryDark("warm-ivory-dark", "象牙陶土 · 深色", 0xFF191816, 0xFF24221F, 0xFFF5F2EB, ThemeLook.Minimal, tint = 0xFF2F2C28),
     EvenBetter("even-better", "Even Better Lyrics Plus", 0xFF271827, 0xFF53394B, 0xFFFFE6CB, ThemeLook.Motion, tint = 0xFF754857),
     Neon("neon", "Neon Arcade", 0xFF130C23, 0xFF372157, 0xFFFF9CEC, group = ThemeGroup.Desk, tint = 0xFF102D39),
     Jade("jade", "Jade Garden", 0xFF101E19, 0xFF263E30, 0xFFD4E7AB, group = ThemeGroup.Desk, tint = 0xFF344E36, haloX = .18f),
@@ -119,13 +123,18 @@ internal enum class DeskTheme(
     val background = Color(base)
     val panel = Color(surface)
     val glow = Color(tint)
-    val light = look == ThemeLook.Light || id == "liquid-glass-light"
+    val light = look == ThemeLook.Light || id == "liquid-glass-light" || id == "air-glass"
     val text = if (light) Color(0xFF211F24) else Color(0xFFF7F5FC)
     val accentInk = if (light) Color.White else background
     val coverAlpha = when (look) {
         ThemeLook.Artwork -> .26f
         ThemeLook.Motion -> .54f
-        ThemeLook.Glass -> if (id == "liquid-glass-light") .36f else .48f
+        ThemeLook.Glass -> when (id) {
+            "air-glass" -> .06f
+            "air-glass-dark" -> .10f
+            "liquid-glass-light" -> .36f
+            else -> .48f
+        }
         else -> 0f
     }
 
@@ -165,6 +174,106 @@ internal enum class DeskTheme(
             else -> accent
         }
         val effectiveInk = if (useLight) Color.White else effectiveBg
+        if (this == AirGlass && useLight) {
+            return lightColorScheme().copy(
+                primary = effectiveAccent,
+                onPrimary = Color.White,
+                primaryContainer = Color(0xFFE4E7EC),
+                onPrimaryContainer = Color(0xFF0E0E11),
+                secondary = Color(0xFF42424A),
+                onSecondary = Color.White,
+                secondaryContainer = Color(0xFFE4E7EC),
+                onSecondaryContainer = Color(0xFF0E0E11),
+                tertiary = Color(0xFF14875E),
+                onTertiary = Color.White,
+                tertiaryContainer = Color(0xFFDDF2E8),
+                onTertiaryContainer = Color(0xFF0E6F4C),
+                error = Color(0xFFC93F0B),
+                background = Color(0xFFEDF0F4),
+                onBackground = Color(0xFF0E0E11),
+                surface = Color.White.copy(alpha = 0.96f),
+                onSurface = Color(0xFF0E0E11),
+                surfaceVariant = Color(0xFFEEF0F4),
+                onSurfaceVariant = Color(0xFF42424A),
+                outline = Color(0xFF111114).copy(alpha = 0.18f),
+                outlineVariant = Color(0xFF111114).copy(alpha = 0.10f),
+            )
+        }
+        if ((this == AirGlassDark && !useLight) || (this == AirGlass && !useLight)) {
+            return darkColorScheme().copy(
+                primary = if (options.accentOverrideHex.isNotBlank() || (options.artworkAccent && coverAccent != null)) effectiveAccent else Color(0xFFF5F6F8),
+                onPrimary = Color(0xFF0E1014),
+                primaryContainer = Color(0xFF2C303C),
+                onPrimaryContainer = Color(0xFFF5F6F8),
+                secondary = Color(0xFFB0B4BE),
+                onSecondary = Color(0xFF0E1014),
+                secondaryContainer = Color(0xFF252832),
+                onSecondaryContainer = Color(0xFFF5F6F8),
+                tertiary = Color(0xFF2EC48D),
+                onTertiary = Color(0xFF082419),
+                tertiaryContainer = Color(0xFF163529),
+                onTertiaryContainer = Color(0xFF7BE3BA),
+                error = Color(0xFFF0764C),
+                background = Color(0xFF0E1014),
+                onBackground = Color(0xFFF5F6F8),
+                surface = Color(0xFF1A1C22).copy(alpha = 0.94f),
+                onSurface = Color(0xFFF5F6F8),
+                surfaceVariant = Color(0xFF242730),
+                onSurfaceVariant = Color(0xFFB4B8C2),
+                outline = Color.White.copy(alpha = 0.18f),
+                outlineVariant = Color.White.copy(alpha = 0.10f),
+            )
+        }
+        if (this == WarmIvory && useLight) {
+            return lightColorScheme().copy(
+                primary = effectiveAccent,
+                onPrimary = Color(0xFFFAF9F5),
+                primaryContainer = Color(0xFFE7E3D7),
+                onPrimaryContainer = Color(0xFF141413),
+                secondary = Color(0xFF47453F),
+                onSecondary = Color(0xFFFAF9F5),
+                secondaryContainer = Color(0xFFEBE7DC),
+                onSecondaryContainer = Color(0xFF141413),
+                tertiary = Color(0xFFC25937),
+                onTertiary = Color(0xFFFAF9F5),
+                tertiaryContainer = Color(0xFFF4E2D8),
+                onTertiaryContainer = Color(0xFF9E4426),
+                error = Color(0xFFB84524),
+                background = Color(0xFFF6F4EE),
+                onBackground = Color(0xFF141413),
+                surface = Color.White,
+                onSurface = Color(0xFF141413),
+                surfaceVariant = Color(0xFFECE9DF),
+                onSurfaceVariant = Color(0xFF47453F),
+                outline = Color(0xFFC9C4B6),
+                outlineVariant = Color(0xFFDDD8CB),
+            )
+        }
+        if ((this == WarmIvoryDark && !useLight) || (this == WarmIvory && !useLight)) {
+            return darkColorScheme().copy(
+                primary = if (options.accentOverrideHex.isNotBlank() || (options.artworkAccent && coverAccent != null)) effectiveAccent else Color(0xFFF5F2EB),
+                onPrimary = Color(0xFF191816),
+                primaryContainer = Color(0xFF35312C),
+                onPrimaryContainer = Color(0xFFF5F2EB),
+                secondary = Color(0xFFC2BCB0),
+                onSecondary = Color(0xFF191816),
+                secondaryContainer = Color(0xFF2F2C28),
+                onSecondaryContainer = Color(0xFFF5F2EB),
+                tertiary = Color(0xFFE28566),
+                onTertiary = Color(0xFF26120B),
+                tertiaryContainer = Color(0xFF3E261E),
+                onTertiaryContainer = Color(0xFFF4B39D),
+                error = Color(0xFFEB7B59),
+                background = Color(0xFF191816),
+                onBackground = Color(0xFFF5F2EB),
+                surface = Color(0xFF24221F),
+                onSurface = Color(0xFFF5F2EB),
+                surfaceVariant = Color(0xFF2F2C28),
+                onSurfaceVariant = Color(0xFFC4BEB2),
+                outline = Color(0xFF524D45),
+                outlineVariant = Color(0xFF3A3731),
+            )
+        }
         val isGlass = look == ThemeLook.Glass
         val glassSurface = if (isGlass) {
             if (useLight) Color.White.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.11f)
@@ -266,6 +375,62 @@ internal enum class ThemeGroup(val title: String) { Featured("电脑精选"), De
 internal enum class ThemeLook { Gradient, Hdr, Artwork, Light, Spotlight, Minimal, Motion, Glass, Terminal }
 
 internal fun Modifier.deskGradient(theme: DeskTheme) = drawWithCache {
+    if (theme == DeskTheme.WarmIvory) {
+        return@drawWithCache onDrawBehind {
+            drawRect(Color(0xFFF6F4EE))
+        }
+    }
+    if (theme == DeskTheme.WarmIvoryDark) {
+        return@drawWithCache onDrawBehind {
+            drawRect(Color(0xFF191816))
+        }
+    }
+    if (theme == DeskTheme.AirGlass) {
+        val airIce = Brush.radialGradient(
+            listOf(Color(0xFFDCE7F2), Color(0xFFDCE7F2).copy(alpha = .40f), Color.Transparent),
+            center = Offset(size.width * .18f, size.height * .08f),
+            radius = (size.maxDimension * .76f).coerceAtLeast(1f),
+        )
+        val airSilver = Brush.radialGradient(
+            listOf(Color(0xFFEEEBE6), Color(0xFFEEEBE6).copy(alpha = .38f), Color.Transparent),
+            center = Offset(size.width * .88f, size.height * .32f),
+            radius = (size.maxDimension * .68f).coerceAtLeast(1f),
+        )
+        val airMint = Brush.radialGradient(
+            listOf(Color(0xFFDCEDE5), Color(0xFFDCEDE5).copy(alpha = .34f), Color.Transparent),
+            center = Offset(size.width * .82f, size.height * .92f),
+            radius = (size.maxDimension * .68f).coerceAtLeast(1f),
+        )
+        return@drawWithCache onDrawBehind {
+            drawRect(Color(0xFFEDF0F4))
+            drawRect(airIce)
+            drawRect(airSilver)
+            drawRect(airMint)
+        }
+    }
+    if (theme == DeskTheme.AirGlassDark) {
+        val darkIce = Brush.radialGradient(
+            listOf(Color(0xFF1D2838), Color(0xFF1D2838).copy(alpha = .38f), Color.Transparent),
+            center = Offset(size.width * .18f, size.height * .08f),
+            radius = (size.maxDimension * .76f).coerceAtLeast(1f),
+        )
+        val darkGraphite = Brush.radialGradient(
+            listOf(Color(0xFF23222A), Color(0xFF23222A).copy(alpha = .36f), Color.Transparent),
+            center = Offset(size.width * .88f, size.height * .32f),
+            radius = (size.maxDimension * .68f).coerceAtLeast(1f),
+        )
+        val darkMint = Brush.radialGradient(
+            listOf(Color(0xFF142620), Color(0xFF142620).copy(alpha = .34f), Color.Transparent),
+            center = Offset(size.width * .82f, size.height * .92f),
+            radius = (size.maxDimension * .68f).coerceAtLeast(1f),
+        )
+        return@drawWithCache onDrawBehind {
+            drawRect(Color(0xFF0E1014))
+            drawRect(darkIce)
+            drawRect(darkGraphite)
+            drawRect(darkMint)
+        }
+    }
     val radius = if (theme.look == ThemeLook.Spotlight) .50f else .78f
     val glow = Brush.radialGradient(
         listOf(theme.glow, theme.glow.copy(alpha = .35f), Color.Transparent),
@@ -479,11 +644,13 @@ internal fun DeskBackdrop(
             )
         }
         val isGlass = theme.look == ThemeLook.Glass
+        val isAirGlass = theme == DeskTheme.AirGlass || theme == DeskTheme.AirGlassDark
+        val isWarmIvory = theme == DeskTheme.WarmIvory || theme == DeskTheme.WarmIvoryDark
         val hasArt = !performanceMode && ambientGlow && !artwork.isNullOrBlank()
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
-            scrimBg.copy(alpha = if (isGlass) .08f else if (hasArt) .16f else .12f),
-            scrimBg.copy(alpha = if (isGlass) .28f else if (hasArt) .48f else .56f),
-            scrimBg.copy(alpha = if (isGlass) .60f else if (hasArt) .86f else 1f)
+            scrimBg.copy(alpha = if (isWarmIvory) 1f else if (isAirGlass) .18f else if (isGlass) .08f else if (hasArt) .16f else .12f),
+            scrimBg.copy(alpha = if (isWarmIvory) 1f else if (isAirGlass) .34f else if (isGlass) .28f else if (hasArt) .48f else .56f),
+            scrimBg.copy(alpha = if (isWarmIvory) 1f else if (isAirGlass) .52f else if (isGlass) .60f else if (hasArt) .86f else 1f)
         ))))
     }
 }

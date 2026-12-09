@@ -196,6 +196,14 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         gateway.moveCollectionTrack(item, entryId, successorId)
     internal suspend fun addCurrentToPlaylist(item: MusicCollection) =
         gateway.addToCollection(item, checkNotNull(state.value.current))
+    internal suspend fun addTrackToPlaylist(item: MusicCollection, track: Track) =
+        gateway.addToCollection(item, track)
+    internal suspend fun editableAccountPlaylists(): List<MusicCollection> =
+        withContext(Dispatchers.IO) {
+            gateway.library(LibraryCategory.Playlists, null).collections.filter {
+                it.id.startsWith("VL") && it.id !in setOf("VLLM", "VLSE") && !it.id.startsWith("VLRD")
+            }
+        }
     private val lyricsRepository = LyricsRepository(app)
     internal data class BatchLyricsResult(val imported: Int, val unmatched: List<String>, val invalid: Int,
         val protected: Int, val duplicates: Int, val stopped: Boolean)

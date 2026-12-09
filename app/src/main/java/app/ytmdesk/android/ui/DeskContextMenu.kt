@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -27,7 +28,14 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -103,10 +111,122 @@ internal fun DeskContextMenuSheet(
                     val track = target.track
                     val isDownloaded = state.downloads.any { it.id == track.id }
                     val primaryArtist = track.artist.split(',', '•', '·', '&').firstOrNull()?.trim().orEmpty()
+                    val scope = rememberCoroutineScope()
+                    var pickingPlaylist by remember(track.id) { mutableStateOf(false) }
+                    var loadingPlaylists by remember(track.id) { mutableStateOf(false) }
+                    var addingToPlaylist by remember(track.id) { mutableStateOf(false) }
+                    var accountPlaylists by remember(track.id) { mutableStateOf<List<MusicCollection>>(emptyList()) }
+                    var playlistError by remember(track.id) { mutableStateOf<String?>(null) }
+
+                    LaunchedEffect(pickingPlaylist) {
+                        if (!pickingPlaylist) return@LaunchedEffect
+                        loadingPlaylists = true
+                        playlistError = null
+                        runCatching { vm.editableAccountPlaylists() }
+                            .onSuccess { accountPlaylists = it }
+                            .onFailure { playlistError = it.message ?: "无法读取账号歌单，请先登录" }
+                        loadingPlaylists = false
+                    }
 
                     SheetHeader(track.title, track.artist.ifBlank { "歌曲" }, track.artwork, isAlbum = false)
                     HorizontalDivider(Modifier.padding(vertical = 6.dp))
 
+                    if (pickingPlaylist) {
+                        SheetAction(Glyph.Back, "返回菜单") { pickingPlaylist = false }
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                        when {
+                            loadingPlaylists -> Row(
+                                Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.size(10.dp))
+                                Text("正在加载账号歌单…", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            playlistError != null -> Text(
+                                playlistError.orEmpty(),
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                            accountPlaylists.isEmpty() -> Text(
+                                "暂无可编辑的账号歌单，请先登录 YouTube Music",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                            else -> {
+                                for (pl in accountPlaylists) {
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(enabled = !addingToPlaylist) {
+                                                addingToPlaylist = true
+                                                scope.launch {
+                                                    val res = runCatching { vm.addTrackToPlaylist(pl, track) }
+                                                    addingToPlaylist = false
+                                                    res.onSuccess {
+                                                        Toast.makeText(
+                                                            context,
+                                                            "已将「${track.title}」加入歌单「${pl.title}」并同步至账号",
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                        onDismiss()
+                                                    }.onFailure { err ->
+                                                        Toast.makeText(
+                                                            context,
+                                                            err.message ?: "加入歌单失败",
+                                                            Toast.LENGTH_LONG,
+                                                        ).show()
+                                                    }
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Box(
+                                            Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (pl.artwork.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = pl.artwork,
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.size(40.dp),
+                                                )
+                                            } else {
+                                                PlayerIcon(Glyph.Library, null, MaterialTheme.colorScheme.onSurfaceVariant, 18)
+                                            }
+                                        }
+                                        Column(Modifier.weight(1f)) {
+                                            RawText(
+                                                pl.title,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (pl.subtitle.isNotBlank()) {
+                                                RawText(
+                                                    pl.subtitle,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                    } else {
                     SheetAction(Glyph.Play, "立即播放") {
                         onDismiss()
                         vm.playRelated(track)
@@ -120,6 +240,9 @@ internal fun DeskContextMenuSheet(
                         onDismiss()
                         vm.enqueueAppend(track)
                         Toast.makeText(context, strings("已加入待播清单"), Toast.LENGTH_SHORT).show()
+                    }
+                    SheetAction(Glyph.Library, "将此歌曲加入歌单") {
+                        pickingPlaylist = true
                     }
                     SheetAction(Glyph.Search, "相似歌曲推荐") {
                         onDismiss()
@@ -214,6 +337,7 @@ internal fun DeskContextMenuSheet(
                             vm.blockArtist(primaryArtist)
                             Toast.makeText(context, strings("已屏蔽艺人：$primaryArtist"), Toast.LENGTH_SHORT).show()
                         }
+                    }
                     }
                 }
 

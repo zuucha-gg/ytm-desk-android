@@ -292,11 +292,20 @@ class YouTubeGateway internal constructor(
     }
 
     internal suspend fun addToCollection(item: MusicCollection, track: Track) {
-        check(signedIn)
-        require(item.id.startsWith("VL") && item.id !in setOf("VLLM", "VLSE"))
-        val reply = api.addToPlaylist(YouTubeClient.WEB_REMIX, item.id.removePrefix("VL"), track.id)
-        val body = Json.parseToJsonElement(reply.bodyAsText()).jsonObject
-        check(reply.status.value in 200..299 && body["status"]?.jsonPrimitive?.contentOrNull == "STATUS_SUCCEEDED")
+        check(signedIn) { "请先登录 YouTube Music 账号" }
+        val bareId = item.id.removePrefix("VL")
+        require(item.id.startsWith("VL") && item.id !in setOf("VLLM", "VLSE") && !item.id.startsWith("VLRD")) {
+            "该歌单不支持添加歌曲"
+        }
+        val reply = api.addToPlaylist(YouTubeClient.WEB_REMIX, bareId, track.id)
+        val raw = reply.bodyAsText()
+        val body = Json.parseToJsonElement(raw).jsonObject
+        val status = body["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val hasConfirm = body["actions"]?.toString()?.contains("confirmDialogAction") == true
+        if (hasConfirm) error("该歌曲已在此歌单中")
+        val ok = reply.status.value in 200..299 &&
+            (status == "STATUS_SUCCEEDED" || body["playlistEditResults"] != null)
+        if (!ok) error("加入歌单失败（HTTP ${reply.status.value} ${status.ifBlank { "未知状态" }}）")
     }
 
     internal suspend fun renameCollection(item: MusicCollection, title: String) {
