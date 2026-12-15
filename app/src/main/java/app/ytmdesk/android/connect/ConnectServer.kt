@@ -194,7 +194,13 @@ internal class ConnectServer(
 
             httpJob = scope.launch(Dispatchers.IO) {
                 while (isActive && !server.isClosed) {
-                    val sock = try { server.accept() } catch (_: Exception) { break }
+                    val sock = try {
+                        server.accept()
+                    } catch (_: Exception) {
+                        if (!isActive || server.isClosed) break
+                        delay(200)
+                        continue
+                    }
                     launch(Dispatchers.IO) {
                         runCatching { handleHttpClient(sock) }
                             .onFailure { runCatching { sock.close() } }
@@ -206,7 +212,13 @@ internal class ConnectServer(
                 val buf = ByteArray(512)
                 while (isActive && !udp.isClosed) {
                     val packet = DatagramPacket(buf, buf.size)
-                    try { udp.receive(packet) } catch (_: Exception) { break }
+                    try {
+                        udp.receive(packet)
+                    } catch (_: Exception) {
+                        if (!isActive || udp.isClosed) break
+                        delay(250)
+                        continue
+                    }
                     if (!ConnectServerProtocol.isPrivateIpv4(packet.address) || packet.length != 44) continue
                     val query = String(packet.data, 0, packet.length, Charsets.US_ASCII)
                     if (!query.matches(Regex("ytm-connect:[0-9a-f]{32}"))) continue
@@ -289,7 +301,8 @@ internal class ConnectServer(
 
     private suspend fun handleHttpClient(socket: Socket) {
         socket.use { sock ->
-            sock.soTimeout = 10_000
+            sock.soTimeout = 12_000
+            runCatching { sock.tcpNoDelay = true }
             val remoteAddr = (sock.remoteSocketAddress as? InetSocketAddress)?.address
             if (!ConnectServerProtocol.isPrivateIpv4(remoteAddr)) {
                 sendHttpStatus(sock, 404)
@@ -451,7 +464,7 @@ internal class ConnectServer(
             }
         }
         val len = headers["content-length"]?.toIntOrNull() ?: return null
-        if (len !in 2..4096) return null
+        if (len !in 2..(if (first[1] == "/connect/v1") 786432 else 4096)) return null
         val body = ByteArray(len)
         var off = 0
         while (off < len) {

@@ -16,6 +16,40 @@ object LrcParser {
         val (minutes, seconds, fraction) = match.destructured
         return minutes.toLong() * 60_000 + seconds.toLong() * 1000 + fraction.padEnd(3, '0').take(3).toLong()
     }
+    private val creditPrefix = Regex(
+        "^(?:作[词詞曲]|填[词詞]|谱曲|譜曲|[词詞曲歌唄唱]|[编編]曲|演唱|原唱|翻唱|歌手|主唱|和[声聲]|伴唱|制作人?|製作人?|[监監]制|混音|母[带帶]|[录錄]音|[统統][筹籌]|企[划劃]|出品|[发發]行|吉他|[贝貝]斯|鼓手?|弦[乐樂]|[钢鋼]琴|[词詞]曲|翻[译譯]|校[对對]|[时時][间間][轴軸]|LRC制作|歌[词詞]制作|OP|SP|Lyrics?(?:\\s+by)?|Composed(?:\\s+by)?|Arranged(?:\\s+by)?|Written(?:\\s+by)?|Produced(?:\\s+by)?|Vocals?|Music|Lyricist|Composer|Arranger|Mix(?:ing)?|Master(?:ing)?)\\s*[:：]",
+        RegexOption.IGNORE_CASE,
+    )
+    private val interludeWord = Regex(
+        "^(?:[间間]奏中?|前奏|尾奏|[纯純]音[乐樂](?:[，,\\s]*[请請]欣[赏賞])?|此歌曲[为為][没沒]有填[词詞]的[纯純]音[乐樂].*|伴奏|音[乐樂]|music|instrumental|interlude|intro|outro|solo|guitar\\s+solo|piano\\s+solo|break)$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val outerDecor = Regex("^[\\s\\[\\]()【】（）<>《》♪♫♬🎵🎶~～\\-–—·•.…*/\\\\|]+|[\\s\\[\\]()【】（）<>《》♪♫♬🎵🎶~～\\-–—·•.…*/\\\\|]+$")
+    private val hasLetterOrDigit = Regex("[\\p{L}\\p{N}]")
+
+    private const val INTERLUDE_MARK = "♪ ♪ ♪"
+
+    private fun cleanLines(rawLines: List<LyricLine>): List<LyricLine> {
+        if (rawLines.isEmpty()) return rawLines
+        val out = mutableListOf<LyricLine>()
+        for (line in rawLines) {
+            val raw = line.text.trim()
+            val stripped = raw.replace(outerDecor, "").trim()
+            if (raw.isEmpty() || stripped.isEmpty() || !hasLetterOrDigit.containsMatchIn(stripped) || interludeWord.matches(stripped)) {
+                if (out.isNotEmpty() && out.last().text != INTERLUDE_MARK) {
+                    out += LyricLine(start = line.start, text = INTERLUDE_MARK)
+                }
+                continue
+            }
+            if (creditPrefix.containsMatchIn(stripped)) continue
+            out += line
+        }
+        while (out.size > 1 && out.last().text == INTERLUDE_MARK) {
+            out.removeAt(out.lastIndex)
+        }
+        return if (out.any { it.text != INTERLUDE_MARK }) out else rawLines
+    }
+
     fun parse(raw: String, source: String): Lyrics {
         val offset = Regex("\\[offset:([+-]?\\d+)]", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0
         val lines = mutableListOf<LyricLine>()
@@ -40,7 +74,6 @@ object LrcParser {
                 text.takeIf { it.isNotEmpty() }?.let { TimedWord(millis(mark) + offset, it, marks.getOrNull(i + 1)?.let { next -> millis(next) + offset }) }
             }
             val text = body.replace(wordTime, "").trim()
-            // Empty timed lines delimit instrumental sections and must not be discarded.
             stamps.forEach { stamp ->
                 lines += LyricLine(
                     start = millis(stamp) + offset,
@@ -51,10 +84,10 @@ object LrcParser {
                 )
             }
         }
-        if (lines.isNotEmpty()) return Lyrics(source, lines.sortedBy { it.start }, true)
+        if (lines.isNotEmpty()) return Lyrics(source, cleanLines(lines.sortedBy { it.start }), true)
         val plain = raw.lineSequence().filter { it.isNotBlank() && !it.trim().matches(Regex("\\[[a-zA-Z]+:.*]")) }
             .map { LyricLine(0, it.trim()) }.toList()
-        return Lyrics(source, plain, false)
+        return Lyrics(source, cleanLines(plain), false)
     }
     fun activeIndex(lines: List<LyricLine>, position: Long): Int {
         var low = 0; var high = lines.lastIndex; var found = -1

@@ -609,19 +609,36 @@ internal fun DeskBackdrop(
     )
     Box(modifier.deskGradient(theme)) {
         if (!performanceMode && ambientGlow) {
-            val breathe = if (moving && ValueAnimator.areAnimatorsEnabled())
-                rememberInfiniteTransition(label = "ambilight").animateFloat(
-                    initialValue = 0.34f, targetValue = 0.50f,
-                    animationSpec = infiniteRepeatable(tween(7000), RepeatMode.Reverse), label = "ambilight alpha"
-                ) else null
+            val trans = if (moving && ValueAnimator.areAnimatorsEnabled())
+                rememberInfiniteTransition(label = "ambilight") else null
+            val breatheAlpha = trans?.animateFloat(
+                initialValue = 0.52f, targetValue = 0.78f,
+                animationSpec = infiniteRepeatable(tween(5800), RepeatMode.Reverse), label = "ambilight alpha"
+            )
+            val breatheScale = trans?.animateFloat(
+                initialValue = 1.20f, targetValue = 1.30f,
+                animationSpec = infiniteRepeatable(tween(7200), RepeatMode.Reverse), label = "ambilight scale"
+            )
             CrossfadeBackdropImage(
                 artwork = artwork,
-                sizePx = 160,
+                sizePx = 180,
                 modifier = Modifier.matchParentSize().graphicsLayer {
-                    scaleX = 1.18f
-                    scaleY = 1.18f
-                }.blur(56.dp),
-                alpha = breathe?.value ?: 0.38f,
+                    val sc = breatheScale?.value ?: 1.24f
+                    scaleX = sc
+                    scaleY = sc
+                }.blur(42.dp),
+                alpha = breatheAlpha?.value ?: 0.60f,
+            )
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            theme.accent.copy(alpha = if (moving) 0.28f else 0.18f),
+                            theme.accent.copy(alpha = 0.10f),
+                            Color.Transparent,
+                        ),
+                    )
+                )
             )
         }
         if (coverAlpha > 0f) {
@@ -648,20 +665,21 @@ internal fun DeskBackdrop(
         val isWarmIvory = theme == DeskTheme.WarmIvory || theme == DeskTheme.WarmIvoryDark
         val hasArt = !performanceMode && ambientGlow && !artwork.isNullOrBlank()
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
-            scrimBg.copy(alpha = if (isWarmIvory) 1f else if (isAirGlass) .18f else if (isGlass) .08f else if (hasArt) .16f else .12f),
-            scrimBg.copy(alpha = if (isWarmIvory) 1f else if (isAirGlass) .34f else if (isGlass) .28f else if (hasArt) .48f else .56f),
-            scrimBg.copy(alpha = if (isWarmIvory) 1f else if (isAirGlass) .52f else if (isGlass) .60f else if (hasArt) .86f else 1f)
+            scrimBg.copy(alpha = if (isWarmIvory) (if (hasArt) .68f else 1f) else if (isAirGlass) .14f else if (isGlass) .06f else if (hasArt) .10f else .12f),
+            scrimBg.copy(alpha = if (isWarmIvory) (if (hasArt) .84f else 1f) else if (isAirGlass) .28f else if (isGlass) .22f else if (hasArt) .36f else .56f),
+            scrimBg.copy(alpha = if (isWarmIvory) (if (hasArt) .94f else 1f) else if (isAirGlass) .46f else if (isGlass) .54f else if (hasArt) .78f else 1f)
         ))))
     }
 }
 
 @Composable
 internal fun ThemeGallery(selected: DeskTheme, choose: (DeskTheme) -> Unit) {
+    val strings = LocalDeskStrings.current
     var group by rememberSaveable { mutableStateOf(selected.group.name) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             for (choice in ThemeGroup.entries)
-                FilterChip(choice.name == group, onClick = { group = choice.name }, label = { Text(choice.title, maxLines = 1) })
+                FilterChip(choice.name == group, onClick = { group = choice.name }, label = { Text(strings(choice.title), maxLines = 1) })
         }
         for (pair in DeskTheme.entries.filter { it.group.name == group }.chunked(2)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -682,7 +700,7 @@ internal fun ThemeGallery(selected: DeskTheme, choose: (DeskTheme) -> Unit) {
                                 PlayerIcon(if (active) Glyph.Check else Glyph.Play, null, theme.accentInk, 15)
                             }
                         }
-                        Text(theme.title, color = theme.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                        Text(strings(theme.title), color = theme.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(bottom = 3.dp, start = 3.dp))
                     }
                 }

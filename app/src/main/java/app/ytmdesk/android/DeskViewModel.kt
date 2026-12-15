@@ -29,6 +29,7 @@ import app.ytmdesk.android.widget.WidgetPlaylistEntry
 import app.ytmdesk.android.widget.WidgetStateStore
 import app.ytmdesk.android.widget.WidgetTrackSnapshot
 import kotlinx.coroutines.*
+import app.ytmdesk.android.connect.LibrarySync
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -318,7 +319,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     val devices = devicesMutable.asStateFlow()
     private val connectServer = ConnectServer(app, viewModelScope, object : ConnectServerHandler {
         override suspend fun execute(action: String, id: String?, value: Long?, context: String?): JSONObject =
-            executeHostCommand(action, id, value)
+            executeHostCommand(action, id, value, context)
     })
     val connectHost = connectServer.state
     private val listenTogetherController = ListenTogetherController(viewModelScope)
@@ -1348,7 +1349,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             val next = if (exists) {
                 opts.pinnedShortcuts.filterNot { it.startsWith("$id|") }
             } else {
-                listOf("$id|$cleanTitle|$cleanSub|$cleanArt") + opts.pinnedShortcuts.take(15)
+                listOf("$id|$cleanTitle|$cleanSub|$cleanArt") + opts.pinnedShortcuts
             }
             opts.copy(pinnedShortcuts = next)
         }
@@ -1873,10 +1874,24 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun executeHostCommand(action: String, id: String?, value: Long?): JSONObject {
+    private suspend fun executeHostCommand(action: String, id: String?, value: Long?, context: String?): JSONObject {
         if (isRemote()) error("本机正在遥控其他设备，请先断开")
         val videoRe = Regex("[A-Za-z0-9_-]{11}")
-        val resolvedTrack = if (action in setOf("play-track", "receive", "queue-add", "queue-add-next") && id != null && videoRe.matches(id)) {
+        val incoming = mutableListOf<Track>()
+        var selected = -1
+        if (action == "receive" && context != null) {
+            val items = JSONObject(context).getJSONArray("items")
+            require(items.length() <= 150)
+            for (i in 0 until items.length()) {
+                val row = items.getJSONObject(i)
+                val video = row.optString("id")
+                if (!videoRe.matches(video)) continue
+                if (row.optBoolean("selected") && video == id) selected = incoming.size
+                incoming.add(Track(video, row.optString("title").take(180), row.optString("artist").take(160),
+                    "https://i.ytimg.com/vi/$video/hqdefault.jpg"))
+            }
+        }
+        val resolvedTrack = incoming.getOrNull(selected) ?: if (action in setOf("play-track", "receive", "queue-add", "queue-add-next") && id != null && videoRe.matches(id)) {
             fetchTrackMeta(id)
         } else null
 
@@ -1946,13 +1961,20 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 "play-track", "receive" -> {
                     val t = resolvedTrack ?: error("无效歌曲")
-                    p.setMediaItems(listOf(t.mediaItem()), 0, (value ?: 0L).coerceAtLeast(0L))
+                    p.setMediaItems(if (selected >= 0) incoming.map { it.mediaItem() } else listOf(t.mediaItem()),
+                        selected.coerceAtLeast(0), (value ?: 0L).coerceAtLeast(0L))
                     p.prepare()
                     p.play()
                     sync(refreshQueue = true)
-                    val resp = localSnapshotJson()
-                    resp.put("id", t.id).put("title", t.title).put("artist", t.artist).put("playing", true)
-                    return@withContext resp
+                    if (action == "receive") {
+                        val ready = withTimeoutOrNull(25_000L) {
+                            while (!p.isPlaying && p.playerError == null && p.currentMediaItem?.mediaId == t.id && p.playWhenReady) delay(80)
+                            p.isPlaying && p.currentMediaItem?.mediaId == t.id
+                        } == true
+                        if (!ready && p.currentMediaItem?.mediaId == t.id) p.pause()
+                        check(ready) { "手机尚未开始播放" }
+                    }
+                    return@withContext localSnapshotJson()
                 }
                 else -> error("手机端暂不支持此指令: $action")
             }
@@ -1969,6 +1991,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         val playing = p?.isPlaying ?: false
         val vol = ((p?.volume ?: preferences.state.value.phoneVolume) * 100f).toInt().coerceIn(0, 100)
         return JSONObject()
+            .put("handoffQueue", true)
             .put("id", item?.mediaId.orEmpty())
             .put("title", item?.mediaMetadata?.title?.toString().orEmpty())
             .put("artist", item?.mediaMetadata?.artist?.toString().orEmpty())
@@ -2035,11 +2058,13 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                 remoteWatch?.cancel()
                 remoteWatch = viewModelScope.launch {
                     var failures = 0
+                    var unauthorized = false
                     while (isActive) {
                         val pollMs = when {
-                            failures > 0 -> 4500L
+                            unauthorized -> 15_000L
+                            failures > 0 -> (2000L * failures.coerceAtMost(5)).coerceAtMost(10_000L)
                             !foreground -> 4500L
-                            else -> 2000L
+                            else -> 1000L
                         }
                         delay(pollMs)
                         if (devicesMutable.value.busy) continue
@@ -2050,6 +2075,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                             if (generation == remoteGeneration && !devicesMutable.value.busy) {
                                 val recovered = failures > 0
                                 failures = 0
+                                unauthorized = false
                                 applyRemote(status)
                                 val current = state.value
                                 if (current.desktopLyricsEnabled && status.has("lyricsRevision") &&
@@ -2068,21 +2094,28 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                             failures++
                             val status = (e as? DesktopHttpException)?.status
                             Diagnostics.record(if (status == null) "connect.status.failed" else "connect.status.http.$status", e)
+                            if (status == 401) {
+                                unauthorized = true
+                                devicesMutable.update {
+                                    it.copy(connectionWarning = "电脑拒绝了已保存的配对，请到设备页断开后重新连接")
+                                }
+                                continue
+                            }
                             val discovered = try {
                                 ConnectClient.discover(excludeHostId = connectServer.currentHostId(), extraTargets = knownHostIps.toList()).firstOrNull { it.id == currentHost.id }
                             } catch (cancelled: CancellationException) { throw cancelled }
                             catch (_: Exception) { null }
                             if (generation != remoteGeneration || devicesMutable.value.busy) continue
                             if (discovered != null && discovered.address != currentHost.address) {
-                                devicesMutable.update { it.copy(connected = discovered) }
+                                failures = 0
+                                knownHostIps.add(discovered.address.substringBefore(':'))
+                                devicesMutable.update { it.copy(connected = discovered, connectionWarning = null) }
                                 desk.presence.associate(discovered, credentials)
                                 continue
                             }
                             if (failures >= 2) {
                                 devicesMutable.update {
-                                    it.copy(connectionWarning = if (status == 401)
-                                        "电脑拒绝了已保存的配对，请到设备页断开后重新连接"
-                                    else "电脑未响应，正在重新查找设备…")
+                                    it.copy(connectionWarning = "电脑未响应，正在重新查找设备…")
                                 }
                             }
                         }
@@ -2122,8 +2155,21 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         val player = controller ?: return
         val id = player.currentMediaItem?.mediaId ?: return
         handoff {
-            val received = desktopCommand("receive", id, player.currentPosition.coerceIn(0L, 86_400_000L))
+            val queue = if (desktopCommand("status").optBoolean("handoffQueue")) {
+                val rows = org.json.JSONArray()
+                val start = (player.currentMediaItemIndex - 50).coerceAtLeast(0)
+                for (i in start until minOf(start + 150, player.mediaItemCount)) {
+                    val m = player.getMediaItemAt(i)
+                    if (!m.mediaId.matches(Regex("[A-Za-z0-9_-]{11}"))) continue
+                    rows.put(JSONObject().put("id", m.mediaId).put("title", m.mediaMetadata.title?.toString().orEmpty().take(120))
+                        .put("artist", m.mediaMetadata.artist?.toString().orEmpty().take(100)).put("selected", i == player.currentMediaItemIndex))
+                }
+                JSONObject().put("items",rows).toString()
+            } else null
+            check(player.currentMediaItem?.mediaId == id)
+            val received = desktopCommand("receive", id, player.currentPosition.coerceIn(0L, 86_400_000L), queue)
             check(received.optString("id") == id && received.optBoolean("playing"))
+            check(player.currentMediaItem?.mediaId == id)
             player.pause()
             applyRemote(received)
             refreshRemoteQueueAfterHandoff()
@@ -2271,6 +2317,10 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    internal fun setShareMobileLibrary(enabled: Boolean) {
+        preferences.update { it.copy(shareMobileLibrary = enabled) }
+        if (enabled) startDesktopLyricsSync(automatic = true)
+    }
     internal fun syncDesktopLyrics() = startDesktopLyricsSync(automatic = false)
 
     private fun startDesktopLyricsSync(automatic: Boolean) {
@@ -2284,6 +2334,23 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         desktopLyricsSyncJob = viewModelScope.launch {
             val updated = mutableSetOf<String>()
             try {
+                var uploaded = 0
+                var pushFailed = false
+                if (preferences.state.value.shareMobileLibrary) {
+                    suspend fun paired(action: String, id: String? = null, data: String? = null): JSONObject {
+                        val host = devices.first { !it.busy || it.connected?.id != hostId }.connected
+                        if (host == null || host.id != hostId || binding !== peer || !preferences.state.value.shareMobileLibrary)
+                            throw CancellationException("Peer changed")
+                        return ConnectClient.command(host, peer, action, id, context = data)
+                    }
+                    try {
+                        check(paired("status").optBoolean("librarySync"))
+                        val songs = paired("favorites-sync", data = LibrarySync.favorites(preferences.state.value.pinnedShortcuts)).getJSONArray("items")
+                        preferences.update { cur -> cur.copy(pinnedShortcuts = LibrarySync.merge(cur.pinnedShortcuts, songs)) }
+                        uploaded = LibrarySync.upload(desk,hostId) { id,data -> paired("lyrics-put",id,data) }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { pushFailed = true; Diagnostics.record("connect.library.upload.failed", e) }
+                }
                 val result = DesktopCacheSync(desk.filesDir).sync(
                     request = { action, id ->
                         val ready = devices.first { !it.busy || it.connected?.id != hostId }
@@ -2304,7 +2371,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                     result.checked == 0 -> "电脑还没有可同步的歌词缓存"
                     else -> "歌词缓存已是最新"
                 }
-                if (generation == desktopLyricsSyncGeneration) desktopLyricsSyncMutable.value = DesktopLyricsSyncState(message = message)
+                if (generation == desktopLyricsSyncGeneration) desktopLyricsSyncMutable.value = DesktopLyricsSyncState(message = message + if (pushFailed) " · 手机上传未完成" else if (uploaded > 0) " · 上传 $uploaded 份" else "")
             } catch (error: CancellationException) {
                 if (generation == desktopLyricsSyncGeneration) desktopLyricsSyncMutable.value = DesktopLyricsSyncState()
                 throw error
@@ -2358,7 +2425,23 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                     val host = devicesMutable.value.connected ?: break
                     val started = System.nanoTime()
                     try {
-                        val response = ConnectClient.command(host, credentials, command.action, command.id, command.value)
+                        val response = try {
+                            ConnectClient.command(host, credentials, command.action, command.id, command.value)
+                        } catch (firstErr: Exception) {
+                            if (firstErr is CancellationException || (firstErr as? DesktopHttpException)?.status == 401) throw firstErr
+                            val refreshed = ConnectClient.discover(
+                                excludeHostId = connectServer.currentHostId(),
+                                extraTargets = knownHostIps.toList(),
+                            ).firstOrNull { it.id == host.id }
+                            if (refreshed != null && refreshed.address != host.address && generation == remoteGeneration) {
+                                knownHostIps.add(refreshed.address.substringBefore(':'))
+                                devicesMutable.update { it.copy(connected = refreshed) }
+                                desk.presence.associate(refreshed, credentials)
+                                ConnectClient.command(refreshed, credentials, command.action, command.id, command.value)
+                            } else {
+                                throw firstErr
+                            }
+                        }
                         Diagnostics.record("connect.command.ok", operation = command.action, elapsedMs = (System.nanoTime() - started) / 1_000_000)
                         if (generation == remoteGeneration && queuedRemoteTrack == null) {
                             if (command.selectsTrack && (response.optString("id") != command.id || !response.optBoolean("playing")))
@@ -2390,6 +2473,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    private var lastRemoteQueueRevision = ""
     private fun applyRemote(snapshot: JSONObject) {
         if (snapshot.has("items")) {
             val result = RemoteQueue.parse(snapshot.toString())
@@ -2424,7 +2508,9 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                 buffering = false, resolvingAudio = false, playbackError = null,
             )
         }
-        if ((trackChanged || devicesMutable.value.queue.isEmpty()) && remoteQueueJob?.isActive != true) {
+        val revision = snapshot.optString("queueRevision")
+        if ((trackChanged || revision != lastRemoteQueueRevision || devicesMutable.value.queue.isEmpty()) && remoteQueueJob?.isActive != true) {
+            lastRemoteQueueRevision = revision
             refreshRemoteQueue()
         }
     }

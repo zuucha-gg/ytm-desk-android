@@ -16,7 +16,7 @@ class LrcParserTest {
     }
     @Test fun repeatedTimestampsAndInstrumentalMarkersSurvive() {
         val lyrics = LrcParser.parse("[00:01][00:05]Again\n[00:03]", "test")
-        assertEquals(listOf("Again", "", "Again"), lyrics.lines.map { it.text })
+        assertEquals(listOf("Again", "♪ ♪ ♪", "Again"), lyrics.lines.map { it.text })
     }
     @Test fun sweepRequiresWordTiming() {
         val timed = LrcParser.parse("[00:01]<00:01>ab<00:03>cd<00:05>", "test").lines.single()

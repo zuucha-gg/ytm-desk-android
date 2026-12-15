@@ -7,7 +7,8 @@ class EqualizerTest {
     @Test fun pcPresetUsesTheSameBandCentersAndGain() {
         val rock = EQ_PRESETS.first { it.name == "摇滚" }
         assertEquals(listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000), EQ_FREQUENCIES)
-        assertEquals(listOf(300, 200, 100, -100, -200, 0, 100, 300, 200, 100), rock.bands)
+        assertEquals(-400, rock.preamp)
+        assertEquals(listOf(500, 400, 200, -100, -200, 0, 200, 400, 500, 500), rock.bands)
         val curve = EqualizerCurve(bands = List(10) { if (it == 5) 600 else 0 })
         val filter = eqFilters(curve, 48_000).single()
         assertEquals(6.0, filter.responseDb(1000.0, 48_000), .001)

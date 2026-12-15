@@ -12,10 +12,11 @@ import javax.crypto.spec.SecretKeySpec
 class ConnectAndListenTogetherTest {
     @Test
     fun `invite code encodes and decodes relay and room`() {
-        val code = ListenTogetherProtocol.encodeInvite("wss://metroserverx.meowery.eu/ws", "ab12cd34")
+        assertEquals("AB12CD34", ListenTogetherProtocol.encodeInvite(ListenTogetherProtocol.DEFAULT_RELAY_URL, "ab12cd34"))
+        val code = ListenTogetherProtocol.encodeInvite("wss://relay.example.org/ws", "ab12cd34")
         assertTrue(code.startsWith("YTM1:"))
         val (server, room) = ListenTogetherProtocol.decodeInvite(code)
-        assertEquals("wss://metroserverx.meowery.eu/ws", server)
+        assertEquals("wss://relay.example.org/ws", server)
         assertEquals("AB12CD34", room)
     }
 

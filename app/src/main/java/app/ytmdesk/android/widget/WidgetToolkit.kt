@@ -105,7 +105,7 @@ internal object WidgetStateStore {
             val next = if (exists) {
                 opts.pinnedShortcuts.filterNot { it.startsWith("$pinId|") }
             } else {
-                listOf("$pinId|$cleanTitle|$cleanArtist|$cleanArt") + opts.pinnedShortcuts.take(15)
+                listOf("$pinId|$cleanTitle|$cleanArtist|$cleanArt") + opts.pinnedShortcuts
             }
             opts.copy(pinnedShortcuts = next)
         }

@@ -866,6 +866,7 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                 }
                 SettingsGroup("电脑歌词缓存") {
                     SettingsSwitch("连接后自动同步", options.autoDesktopLyricsSync, change = vm::setAutomaticDesktopLyricsSync)
+                    SettingsSwitch("双向同步歌词与收藏", options.shareMobileLibrary, change = vm::setShareMobileLibrary)
                     if (cache.running) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (cache.message.isNotBlank()) Text(cache.message, color = colors.onSurfaceVariant, fontSize = 13.sp)
                     OutlinedButton(enabled = devices.connected != null && !cache.running, onClick = vm::syncDesktopLyrics) { Text("立即同步") }

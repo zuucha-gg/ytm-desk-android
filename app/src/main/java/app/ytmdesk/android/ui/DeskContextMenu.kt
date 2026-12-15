@@ -124,11 +124,11 @@ internal fun DeskContextMenuSheet(
                         playlistError = null
                         runCatching { vm.editableAccountPlaylists() }
                             .onSuccess { accountPlaylists = it }
-                            .onFailure { playlistError = it.message ?: "无法读取账号歌单，请先登录" }
+                            .onFailure { playlistError = it.message ?: strings("无法读取账号歌单，请先登录") }
                         loadingPlaylists = false
                     }
 
-                    SheetHeader(track.title, track.artist.ifBlank { "歌曲" }, track.artwork, isAlbum = false)
+                    SheetHeader(track.title, track.artist.ifBlank { strings("歌曲") }, track.artwork, isAlbum = false)
                     HorizontalDivider(Modifier.padding(vertical = 6.dp))
 
                     if (pickingPlaylist) {
@@ -142,7 +142,7 @@ internal fun DeskContextMenuSheet(
                             ) {
                                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                                 Spacer(Modifier.size(10.dp))
-                                Text("正在加载账号歌单…", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(strings("正在加载账号歌单…"), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             playlistError != null -> Text(
                                 playlistError.orEmpty(),
@@ -151,7 +151,7 @@ internal fun DeskContextMenuSheet(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             )
                             accountPlaylists.isEmpty() -> Text(
-                                "暂无可编辑的账号歌单，请先登录 YouTube Music",
+                                strings("暂无可编辑的账号歌单，请先登录 YouTube Music"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -169,14 +169,14 @@ internal fun DeskContextMenuSheet(
                                                     res.onSuccess {
                                                         Toast.makeText(
                                                             context,
-                                                            "已将「${track.title}」加入歌单「${pl.title}」并同步至账号",
+                                                            "${strings("已加入歌单")}: ${pl.title}",
                                                             Toast.LENGTH_SHORT,
                                                         ).show()
                                                         onDismiss()
                                                     }.onFailure { err ->
                                                         Toast.makeText(
                                                             context,
-                                                            err.message ?: "加入歌单失败",
+                                                            err.message ?: strings("加入歌单失败"),
                                                             Toast.LENGTH_LONG,
                                                         ).show()
                                                     }

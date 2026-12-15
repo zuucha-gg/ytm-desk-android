@@ -15,6 +15,7 @@ internal data class DeskOptions(
     val lyricsPrefetch: Boolean = true,
     val dailyBetterVerification: Boolean = true,
     val autoDesktopLyricsSync: Boolean = true,
+            val shareMobileLibrary: Boolean = false,
     val discordRelay: Boolean = false,
     val musicAdFilter: Boolean = false,
     val sponsorBlock: Boolean = false,
@@ -127,6 +128,7 @@ internal class DeskPreferences(context: Context) {
         lyricsPrefetch = prefs.getBoolean("prefetch", true),
         dailyBetterVerification = prefs.getBoolean("dailyBetterVerification", true),
         autoDesktopLyricsSync = prefs.getBoolean("autoDesktopLyricsSync", true),
+            shareMobileLibrary = prefs.getBoolean("shareMobileLibrary", false),
         discordRelay = prefs.getBoolean("discordRelay", false),
         musicAdFilter = prefs.getBoolean("musicAdFilter", false),
         sponsorBlock = prefs.getBoolean("sponsorBlock", false),
@@ -278,6 +280,7 @@ internal class DeskPreferences(context: Context) {
             .putBoolean("prefetch", options.lyricsPrefetch)
             .putBoolean("dailyBetterVerification", options.dailyBetterVerification)
             .putBoolean("autoDesktopLyricsSync", options.autoDesktopLyricsSync)
+            .putBoolean("shareMobileLibrary", options.shareMobileLibrary)
             .putBoolean("discordRelay", options.discordRelay)
             .putBoolean("musicAdFilter", options.musicAdFilter)
             .putBoolean("sponsorBlock", options.sponsorBlock)

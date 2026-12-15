@@ -60,12 +60,28 @@ object ConnectClient {
                     if (addr.isSiteLocalAddress && addr.address.size == 4) targets.add(addr)
                 }
             }
-            targets.forEach { address -> runCatching { socket.send(DatagramPacket(payload, payload.size, address, 39648)) } }
-            val deadline = System.nanoTime() + 1_500_000_000
+            fun sendBurst() {
+                targets.forEach { address ->
+                    runCatching { socket.send(DatagramPacket(payload, payload.size, address, 39648)) }
+                }
+            }
+            val startNs = System.nanoTime()
+            val deadline = startNs + 1_500_000_000L
+            val burstScheduleMs = longArrayOf(0L, 350L, 750L)
+            var nextBurst = 0
             while (result.size < 16 && System.nanoTime() < deadline) {
-                socket.soTimeout = ((deadline - System.nanoTime()) / 1_000_000).toInt().coerceAtLeast(1)
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                while (nextBurst < burstScheduleMs.size && elapsedMs >= burstScheduleMs[nextBurst]) {
+                    sendBurst()
+                    nextBurst++
+                }
+                val remMs = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+                val waitMs = if (nextBurst < burstScheduleMs.size) {
+                    minOf(remMs, (burstScheduleMs[nextBurst] - elapsedMs).coerceAtLeast(1L))
+                } else remMs
+                socket.soTimeout = waitMs.toInt().coerceAtLeast(1)
                 val packet = DatagramPacket(ByteArray(1024), 1024)
-                try { socket.receive(packet) } catch (_: SocketTimeoutException) { break }
+                try { socket.receive(packet) } catch (_: SocketTimeoutException) { continue }
                 if (!packet.address.isSiteLocalAddress || packet.address.address.size != 4) continue
                 val item = runCatching { JSONObject(String(packet.data, 0, packet.length, Charsets.UTF_8)) }.getOrNull() ?: continue
                 val port = item.optInt("port"); val id = item.optString("id")
@@ -85,7 +101,7 @@ object ConnectClient {
         require(parts[1].toInt() in 1..65535)
         val connection = URL("http://${host.address}$path").openConnection(Proxy.NO_PROXY) as HttpURLConnection
         try {
-            connection.connectTimeout = 3000; connection.readTimeout = timeout
+            connection.connectTimeout = 4000; connection.readTimeout = timeout
             connection.requestMethod = "POST"; connection.instanceFollowRedirects = false; connection.doOutput = true
             connection.setFixedLengthStreamingMode(data.size)
             connection.setRequestProperty("Connection", "close")
@@ -133,7 +149,7 @@ object ConnectClient {
         }
         val maxBytes = when (action) {
             "lyrics-current", "lyrics-cache-record" -> 6_100_000
-            "queue" -> 2_097_152
+            "queue", "favorites-sync" -> 2_097_152
             else -> 65536
         }
         val response = post(host, "/connect/v1", nonce + encrypted, if (action == "status") 8000 else 35_000, binding.peer, maxBytes)
