@@ -58,6 +58,50 @@ class DeskApplication : Application(), SingletonImageLoader.Factory {
         YouTubeGateway(client, poTokenProvider).also { SessionStore(this).restore(it.api) }
     }
     internal val offline by lazy { app.ytmdesk.android.playback.OfflineLibrary(this, gateway, adFilter, preferences, playerCache) }
+    internal val offlineLibrarySnapshot by lazy {
+        app.ytmdesk.android.catalog.OfflineLibrarySnapshotStore(File(filesDir, "offline_library_snapshot.json"))
+    }
+    internal val isOnline = kotlinx.coroutines.flow.MutableStateFlow(true)
+    internal val networkTracker = app.ytmdesk.android.core.NetworkQualityTracker()
+    internal val networkQuality = kotlinx.coroutines.flow.MutableStateFlow(app.ytmdesk.android.core.NetworkQuality.GOOD)
+    internal val offlineToast = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
+
+    internal fun isOfflineNow(): Boolean = !isOnline.value || preferences.state.value.offlineMode
+    internal fun isWeakNetworkNow(): Boolean =
+        !isOfflineNow() && networkQuality.value == app.ytmdesk.android.core.NetworkQuality.POOR
+
+    internal fun reportNetworkSuccess(elapsedMs: Long) {
+        networkQuality.value = networkTracker.recordSuccess(elapsedMs)
+    }
+
+    internal fun reportNetworkFailure() {
+        networkQuality.value = networkTracker.recordFailure()
+    }
+
+    internal fun reportPlaybackRebuffer() {
+        networkQuality.value = networkTracker.recordRebuffer()
+    }
+
+    internal fun isTrackPlayableOffline(trackId: String): Boolean {
+        return app.ytmdesk.android.playback.OfflineQueueNavigator.isTrackPlayableOffline(
+            trackId = trackId,
+            hasOfflineAudio = { offline.audio(it) != null },
+            isCached = { id ->
+                runCatching {
+                    val len = androidx.media3.datasource.cache.ContentMetadata.getContentLength(
+                        playerCache.getContentMetadata(id),
+                    )
+                    len > 0L && playerCache.isCached(id, 0L, len)
+                }.getOrDefault(false)
+            },
+        )
+    }
+
+    internal fun resolveCoverUri(trackId: String, remoteUrl: String): String {
+        val local = offline.coverFile(trackId)
+        if (local != null) return android.net.Uri.fromFile(local).toString()
+        return remoteUrl
+    }
     internal val localRecap by lazy { app.ytmdesk.android.catalog.LocalRecapStore(this) }
     internal val equalizer by lazy { app.ytmdesk.android.playback.DeskEqualizer(this) }
     internal val musicHaptics by lazy { MusicHaptics(this) }

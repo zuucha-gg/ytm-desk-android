@@ -38,12 +38,12 @@ internal class NeteaseTranslations(private val client: OkHttpClient) {
         if (translated.isEmpty()) return emptyMap()
         if (!lyrics.synced) {
             return lyrics.lines.withIndex().mapNotNull { (index, line) ->
-                if (!line.translation.isNullOrBlank() || line.text.isBlank()) null
+                if (!line.translation.isNullOrBlank() || line.text.isBlank() || LrcParser.isInterlude(line.text)) null
                 else translated.getOrNull(index)?.text?.let { index to it }
             }.toMap()
         }
         return lyrics.lines.withIndex().mapNotNull { (index, line) ->
-            if (!line.translation.isNullOrBlank() || line.text.isBlank()) return@mapNotNull null
+            if (!line.translation.isNullOrBlank() || line.text.isBlank() || LrcParser.isInterlude(line.text)) return@mapNotNull null
             val nearest = translated.minByOrNull { abs(it.start - line.start) }
                 ?.takeIf { abs(it.start - line.start) <= 1500 }
             nearest?.let { index to it.text }

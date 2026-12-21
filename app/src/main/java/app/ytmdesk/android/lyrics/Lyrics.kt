@@ -1,5 +1,7 @@
 package app.ytmdesk.android.lyrics
 
+import java.text.Normalizer
+
 data class TimedWord(val start: Long, val text: String, val end: Long? = null)
 data class LyricLine(val start: Long, val text: String, val words: List<TimedWord> = emptyList(), val end: Long? = null,
     val translation: String? = null, val romanization: String? = null,
@@ -26,28 +28,100 @@ object LrcParser {
     )
     private val outerDecor = Regex("^[\\s\\[\\]()【】（）<>《》♪♫♬🎵🎶~～\\-–—·•.…*/\\\\|]+|[\\s\\[\\]()【】（）<>《》♪♫♬🎵🎶~～\\-–—·•.…*/\\\\|]+$")
     private val hasLetterOrDigit = Regex("[\\p{L}\\p{N}]")
+    private val kanaRegex = Regex("[\\u3040-\\u30FF]")
+    private val pinyinToneRegex = Regex("[áǎàéěèíǐìóǒòúǔùǖǘǚǜÁǍÀÉĚÈÍǏÌÓǑÒÚǓÙǕǗǙǛ]")
 
-    private const val INTERLUDE_MARK = "♪ ♪ ♪"
+    internal const val INTERLUDE_MARK = "♪ ♪ ♪"
+    private const val INTRO_GAP_MS = 8_000L
+    private const val WORD_GAP_MS = 7_000L
+    private const val WORD_GAP_OFFSET_MS = 800L
+    private const val LINE_GAP_MS = 14_000L
+    private const val LINE_GAP_MAX_OFFSET_MS = 6_500L
 
-    private fun cleanLines(rawLines: List<LyricLine>): List<LyricLine> {
+    internal fun isInterlude(text: String): Boolean = text.trim() == INTERLUDE_MARK
+
+    internal fun normalizeText(text: String): String {
+        if (text.isEmpty()) return text
+        // Fast-path: only invoke NFKC when Kangxi radicals / compatibility CJK ideographs are present
+        val needsNormalize = text.any { ch ->
+            ch in '\u2F00'..'\u2FDF' || ch in '\u2E80'..'\u2EFF' || ch in '\uF900'..'\uFAFF'
+        }
+        return if (needsNormalize) Normalizer.normalize(text, Normalizer.Form.NFKC) else text
+    }
+
+    internal fun sanitizeJapaneseLines(lines: List<LyricLine>): List<LyricLine> {
+        if (lines.isEmpty()) return lines
+        val normalized = lines.map { line ->
+            val cleanText = normalizeText(line.text)
+            val cleanWords = if (line.words.isEmpty()) line.words else line.words.map { w ->
+                val wt = normalizeText(w.text)
+                if (wt === w.text) w else w.copy(text = wt)
+            }
+            if (cleanText === line.text && cleanWords === line.words) line
+            else line.copy(text = cleanText, words = cleanWords)
+        }
+        val isJapanese = normalized.any { kanaRegex.containsMatchIn(it.text) }
+        if (!isJapanese) return normalized
+        return normalized.map { line ->
+            val rom = line.romanization
+            if (rom != null && pinyinToneRegex.containsMatchIn(rom)) {
+                line.copy(romanization = null, romanizationWords = emptyList())
+            } else {
+                line
+            }
+        }
+    }
+
+    internal fun cleanLines(rawLines: List<LyricLine>, synced: Boolean = true): List<LyricLine> {
         if (rawLines.isEmpty()) return rawLines
-        val out = mutableListOf<LyricLine>()
-        for (line in rawLines) {
+        val sanitized = sanitizeJapaneseLines(rawLines)
+        if (!synced) return sanitized
+        val cleaned = mutableListOf<LyricLine>()
+        for (line in sanitized) {
             val raw = line.text.trim()
             val stripped = raw.replace(outerDecor, "").trim()
             if (raw.isEmpty() || stripped.isEmpty() || !hasLetterOrDigit.containsMatchIn(stripped) || interludeWord.matches(stripped)) {
-                if (out.isNotEmpty() && out.last().text != INTERLUDE_MARK) {
-                    out += LyricLine(start = line.start, text = INTERLUDE_MARK)
+                if (cleaned.lastOrNull()?.text != INTERLUDE_MARK) {
+                    cleaned += LyricLine(start = line.start, text = INTERLUDE_MARK)
                 }
                 continue
             }
             if (creditPrefix.containsMatchIn(stripped)) continue
-            out += line
+            cleaned += line
+        }
+        while (cleaned.size > 1 && cleaned.last().text == INTERLUDE_MARK) {
+            cleaned.removeAt(cleaned.lastIndex)
+        }
+        if (cleaned.none { !isInterlude(it.text) }) return sanitized
+
+        val out = mutableListOf<LyricLine>()
+        val first = cleaned.first()
+        if (!isInterlude(first.text) && first.start >= INTRO_GAP_MS) {
+            out += LyricLine(start = 0L, text = INTERLUDE_MARK)
+        }
+        for (i in cleaned.indices) {
+            val cur = cleaned[i]
+            if (isInterlude(cur.text) && out.lastOrNull()?.text == INTERLUDE_MARK) continue
+            out += cur
+            val next = cleaned.getOrNull(i + 1) ?: continue
+            if (isInterlude(cur.text) || isInterlude(next.text)) continue
+
+            val explicitEnd = cur.end ?: cur.words.lastOrNull()?.let { it.end ?: it.start }
+            val interludeAt = if (explicitEnd != null && explicitEnd >= cur.start) {
+                val gap = next.start - explicitEnd
+                if (gap >= WORD_GAP_MS) explicitEnd + WORD_GAP_OFFSET_MS else null
+            } else {
+                val gap = next.start - cur.start
+                if (gap >= LINE_GAP_MS) cur.start + minOf(LINE_GAP_MAX_OFFSET_MS, (gap * 0.35).toLong()) else null
+            }
+            if (interludeAt != null && interludeAt > cur.start && interludeAt < next.start && out.lastOrNull()?.text != INTERLUDE_MARK) {
+                out += LyricLine(start = interludeAt, text = INTERLUDE_MARK)
+            }
         }
         while (out.size > 1 && out.last().text == INTERLUDE_MARK) {
             out.removeAt(out.lastIndex)
         }
-        return if (out.any { it.text != INTERLUDE_MARK }) out else rawLines
+        return if (out.any { !isInterlude(it.text) }) out else sanitized
     }
 
     fun parse(raw: String, source: String): Lyrics {
@@ -84,10 +158,10 @@ object LrcParser {
                 )
             }
         }
-        if (lines.isNotEmpty()) return Lyrics(source, cleanLines(lines.sortedBy { it.start }), true)
+        if (lines.isNotEmpty()) return Lyrics(source, cleanLines(lines.sortedBy { it.start }, synced = true), true)
         val plain = raw.lineSequence().filter { it.isNotBlank() && !it.trim().matches(Regex("\\[[a-zA-Z]+:.*]")) }
             .map { LyricLine(0, it.trim()) }.toList()
-        return Lyrics(source, cleanLines(plain), false)
+        return Lyrics(source, cleanLines(plain, synced = false), false)
     }
     fun activeIndex(lines: List<LyricLine>, position: Long): Int {
         var low = 0; var high = lines.lastIndex; var found = -1

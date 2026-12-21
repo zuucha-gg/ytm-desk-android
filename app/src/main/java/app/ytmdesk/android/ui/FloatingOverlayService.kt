@@ -779,7 +779,8 @@ internal class FloatingOverlayService : Service() {
                 val endMs = line.end ?: lines.getOrNull(idx + 1)?.start ?: snap.durationMs.takeIf { it > line.start } ?: (line.start + 5000L)
                 val sweepWords = if (lyrics?.synced == true && line.words.size >= 2 && line.text.isNotBlank()) line.words else emptyList()
                 lyricsPrimaryView?.bind(display, sweepWords, endMs, pos)
-                val rom = if (opts.overlayShowRomanization) {
+                val isInterlude = LrcParser.isInterlude(line.text)
+                val rom = if (opts.overlayShowRomanization && !isInterlude) {
                     line.romanization?.takeIf(String::isNotBlank) ?: snap.romanizations[idx]
                 } else null
                 val romSweep = if (!rom.isNullOrBlank() && lyrics?.synced == true && line.romanizationWords.size >= 2) line.romanizationWords else emptyList()
@@ -790,7 +791,7 @@ internal class FloatingOverlayService : Service() {
                 } else {
                     lyricsRomView?.visibility = View.GONE
                 }
-                val tr = if (opts.overlayShowTranslation) {
+                val tr = if (opts.overlayShowTranslation && !isInterlude) {
                     line.translation?.takeIf(String::isNotBlank) ?: snap.translations[idx]
                 } else null
                 lyricsSubTv?.text = tr.orEmpty()

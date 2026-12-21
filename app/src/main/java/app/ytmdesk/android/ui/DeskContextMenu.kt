@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -117,6 +118,10 @@ internal fun DeskContextMenuSheet(
                     var addingToPlaylist by remember(track.id) { mutableStateOf(false) }
                     var accountPlaylists by remember(track.id) { mutableStateOf<List<MusicCollection>>(emptyList()) }
                     var playlistError by remember(track.id) { mutableStateOf<String?>(null) }
+
+                    BackHandler(enabled = pickingPlaylist) {
+                        pickingPlaylist = false
+                    }
 
                     LaunchedEffect(pickingPlaylist) {
                         if (!pickingPlaylist) return@LaunchedEffect

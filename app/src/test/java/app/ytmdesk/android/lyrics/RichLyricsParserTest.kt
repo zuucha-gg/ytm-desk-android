@@ -22,4 +22,10 @@ class RichLyricsParserTest {
     @Test(expected = IllegalArgumentException::class) fun rejectsExternalEntities() {
         RichLyricsParser.parse("""<!DOCTYPE tt [<!ENTITY x SYSTEM "file:///private">]><tt><body><p begin="1s">&x;</p></body></tt>""", "test")
     }
+    @Test fun ttmlSynthesizesIntroAndMidSongInterludes() {
+        val raw = """<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="10s" end="12s">First</p><p begin="20s" end="22s">Second</p></div></body></tt>"""
+        val lines = RichLyricsParser.parse(raw, "test").lines
+        assertEquals(listOf("♪ ♪ ♪", "First", "♪ ♪ ♪", "Second"), lines.map { it.text })
+        assertEquals(listOf(0L, 10_000L, 12_800L, 20_000L), lines.map { it.start })
+    }
 }

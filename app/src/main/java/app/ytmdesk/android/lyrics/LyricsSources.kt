@@ -76,8 +76,11 @@ class LyricsSources(context: Context) {
         check(response.status.value == 200) { "验证服务拒绝请求 (${response.status.value})" }
         val jwt = Json.parseToJsonElement(response.bodyAsText()).jsonObject["jwt"]?.jsonPrimitive?.contentOrNull.orEmpty()
         require(jwt.length in 20..8192)
-        val payload = android.util.Base64.decode(jwt.split('.')[1], android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
-        val expires = Json.parseToJsonElement(payload.toString(Charsets.UTF_8)).jsonObject["exp"]!!.jsonPrimitive.long * 1000
+        val parts = jwt.split('.')
+        require(parts.size >= 2)
+        val payload = android.util.Base64.decode(parts[1], android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
+        val expSec = Json.parseToJsonElement(payload.toString(Charsets.UTF_8)).jsonObject["exp"]?.jsonPrimitive?.longOrNull
+        val expires = requireNotNull(expSec) * 1000
         require(expires > System.currentTimeMillis() + 60_000)
         secrets.putPrivate("betterlyrics", org.json.JSONObject().put("jwt", jwt).put("expires", expires))
     }

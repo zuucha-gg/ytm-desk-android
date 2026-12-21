@@ -308,7 +308,7 @@ internal class ConnectServer(
                 sendHttpStatus(sock, 404)
                 return
             }
-            val remoteIp = remoteAddr!!.hostAddress ?: return
+            val remoteIp = remoteAddr?.hostAddress ?: return
             val input = BufferedInputStream(sock.getInputStream())
             val req = readHttpRequest(input) ?: run {
                 sendHttpStatus(sock, 400)
@@ -357,6 +357,8 @@ internal class ConnectServer(
                     val responseJson = try {
                         val st = handler.execute(action, id, value, ctx)
                         JSONObject().put("ok", true).put("state", st)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         JSONObject().put("ok", false).put("error", (e.message ?: "手机端执行失败").take(160))
                     }
@@ -370,7 +372,8 @@ internal class ConnectServer(
 
     private fun handleBegin(body: ByteArray, remoteIp: String): JSONObject {
         val now = System.currentTimeMillis()
-        check(now < pairingUntil && (pendingSession == null || pendingSession!!.until <= now))
+        val existing = pendingSession
+        check(now < pairingUntil && (existing == null || existing.until <= now))
         val json = JSONObject(String(body, Charsets.UTF_8))
         val commitment = json.getString("commitment")
         require(commitment.matches(Regex("[0-9a-f]{64}")))

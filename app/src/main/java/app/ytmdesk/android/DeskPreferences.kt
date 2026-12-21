@@ -101,6 +101,7 @@ internal data class DeskOptions(
     // Downloads, Home & Updates
     val wifiOnlyDownloads: Boolean = false,
     val autoDownloadLiked: Boolean = false,
+    val offlineMode: Boolean = false,
     val pinnedShortcuts: List<String> = emptyList(),
     val searchHistory: List<String> = emptyList(),
     val homeSectionOrder: String = "quick,shortcuts,home,recent,charts",
@@ -205,6 +206,7 @@ internal class DeskPreferences(context: Context) {
         customHeadingFontPath = prefs.getString("customHeadingFontPath", "").orEmpty(),
         wifiOnlyDownloads = prefs.getBoolean("wifiOnlyDownloads", false),
         autoDownloadLiked = prefs.getBoolean("autoDownloadLiked", false),
+        offlineMode = prefs.getBoolean("offlineMode", false),
         pinnedShortcuts = prefs.getString("pinnedShortcuts", "").orEmpty().split('\n').filter { it.isNotBlank() },
         searchHistory = prefs.getString("searchHistory", "").orEmpty().split('\n').filter { it.isNotBlank() }.take(20),
         homeSectionOrder = prefs.getString("homeSectionOrder", "quick,shortcuts,home,recent,charts").orEmpty().ifBlank { "quick,shortcuts,home,recent,charts" },
@@ -355,6 +357,7 @@ internal class DeskPreferences(context: Context) {
             .putString("customHeadingFontPath", options.customHeadingFontPath)
             .putBoolean("wifiOnlyDownloads", options.wifiOnlyDownloads)
             .putBoolean("autoDownloadLiked", options.autoDownloadLiked)
+            .putBoolean("offlineMode", options.offlineMode)
             .putString("pinnedShortcuts", options.pinnedShortcuts.joinToString("\n"))
             .putString("searchHistory", options.searchHistory.take(20).joinToString("\n"))
             .putString("homeSectionOrder", options.homeSectionOrder)

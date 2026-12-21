@@ -59,9 +59,10 @@ class TurntableWidgetProvider : AppWidgetProvider() {
             playing: Boolean,
         ) {
             val prev = WidgetStateStore.loadTrack(context)
+            val strings = app.ytmdesk.android.ui.DeskStrings.load(context, app.ytmdesk.android.ui.DeskLanguage.load(context))
             val snap = prev.copy(
-                title = title.ifBlank { prev.title.ifBlank { "黑胶唱机 · YTM Desk" } },
-                artist = artist.ifBlank { prev.artist.ifBlank { "点击播放音乐" } },
+                title = title.ifBlank { prev.title.ifBlank { strings("黑胶唱机 · YTM Desk") } },
+                artist = artist.ifBlank { prev.artist.ifBlank { strings("点击播放音乐") } },
                 playing = playing,
             )
             val bmp = artwork ?: WidgetStateStore.getCachedCover(context, snap.artworkUrl)

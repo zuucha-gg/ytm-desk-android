@@ -37,6 +37,7 @@ import kotlinx.coroutines.delay
 internal class OfflineLibrary(private val context: Context, private val gateway: YouTubeGateway, adFilter: MusicAdFilter,
     private val preferences: DeskPreferences, private val playerCache: SimpleCache? = null) {
     private val internalFolder = File(context.filesDir, "offline")
+    private val coversFolder = File(context.filesDir, "offline_covers")
     private val externalFolders by lazy {
         context.getExternalFilesDirs(Environment.DIRECTORY_MUSIC).filterNotNull().map { File(it, "offline") }
     }
@@ -63,6 +64,49 @@ internal class OfflineLibrary(private val context: Context, private val gateway:
     fun audio(id: String): File? = id.takeIf(validId::matches)?.let {
         folders().firstNotNullOfOrNull { folder -> audioFile(File(folder, id)) }
     }
+
+    fun coverFile(id: String): File? = id.takeIf(validId::matches)?.let { safeId ->
+        File(coversFolder, "$safeId.jpg").takeIf { it.isFile && it.length() > 0L }
+    }
+
+    suspend fun cacheCover(track: Track): Boolean = withContext(Dispatchers.IO) {
+        if (!validId.matches(track.id)) return@withContext false
+        val target = File(coversFolder, "${track.id}.jpg")
+        if (target.isFile && target.length() > 0L) return@withContext true
+        val url = track.artwork.trim()
+        if (!url.startsWith("https://")) return@withContext false
+        runCatching {
+            if (!coversFolder.exists()) coversFolder.mkdirs()
+            val tmp = File(coversFolder, "${track.id}.jpg.part")
+            try {
+                val req = Request.Builder().url(url).build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching false
+                    val body = resp.body ?: return@runCatching false
+                    val maxBytes = 5L * 1024 * 1024
+                    var total = 0L
+                    tmp.outputStream().buffered().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        body.byteStream().use { input ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                total += n
+                                if (total > maxBytes) return@runCatching false
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    }
+                    if (total < 128L) return@runCatching false
+                }
+                if (target.exists()) target.delete()
+                tmp.renameTo(target)
+            } finally {
+                if (tmp.exists()) tmp.delete()
+            }
+        }.getOrDefault(false)
+    }
     private fun audioFile(entry: File) =
         File(entry, "audio").takeIf { it.isFile && File(entry, "track.json").isFile }
 
@@ -86,7 +130,10 @@ internal class OfflineLibrary(private val context: Context, private val gateway:
             if (!unmetered) throw IOException("已开启仅在 Wi-Fi 下下载")
         }
         lock.withLock {
-            if (audio(track.id) != null) return@withLock false
+            if (audio(track.id) != null) {
+                cacheCover(track)
+                return@withLock false
+            }
             val existing = entries()
             if (automatic && (smartHistory.getBoolean(track.id, false) ||
                     existing.count { File(it, "smart").isFile && audioFile(it) != null } >= SmartDownloads.MAX_TRACKS))
@@ -153,12 +200,17 @@ internal class OfflineLibrary(private val context: Context, private val gateway:
                         currentCoroutineContext().ensureActive()
                         if (attempt > 0) delay(700L * attempt)
                         try {
-                            val stream = gateway.stream(
-                                id = track.id,
-                                allowBoundedRange = true,
-                                audioQuality = quality,
-                                allowHls = false,
-                            )
+                            val stream = app.ytmdesk.android.core.NetworkQualityTracker.retryTransient(
+                                maxRetries = 2,
+                                baseDelayMs = 600L,
+                            ) {
+                                gateway.stream(
+                                    id = track.id,
+                                    allowBoundedRange = true,
+                                    audioQuality = quality,
+                                    allowHls = false,
+                                )
+                            }
                             if (stream.sabrBootstrap != null || !stream.audioUrl.startsWith("https://") ||
                                 stream.audioUrl.contains(".m3u8", ignoreCase = true)
                             ) {
@@ -192,6 +244,7 @@ internal class OfflineLibrary(private val context: Context, private val gateway:
                     .put("artist", track.artist).put("artwork", track.artwork).toString())
                 if (automatic) File(entry, "smart").writeText("1")
                 check(temporary.renameTo(File(entry, "audio")))
+                cacheCover(track)
                 revisions.update { it + 1 }
                 true
             } finally {
@@ -333,6 +386,7 @@ internal class OfflineLibrary(private val context: Context, private val gateway:
                 File(entry, "track.json").delete()
                 entry.delete()
             }
+            File(coversFolder, "$id.jpg").delete()
             revisions.update { it + 1 }
         }
     }
@@ -349,7 +403,7 @@ internal class OfflineLibrary(private val context: Context, private val gateway:
         fun dirSize(dir: File): Long = if (!dir.exists()) 0L else dir.walkTopDown().filter(File::isFile).sumOf { it.length() }
         val audio = folders().sumOf(::dirSize)
         val lyrics = dirSize(File(context.filesDir, "lyrics")) + dirSize(File(context.filesDir, "pc-lyrics"))
-        val image = dirSize(context.cacheDir)
+        val image = dirSize(context.cacheDir) + dirSize(coversFolder)
         return StorageBreakdown(audio, lyrics, image)
     }
 
@@ -362,6 +416,7 @@ internal class OfflineLibrary(private val context: Context, private val gateway:
                     entry.deleteRecursively()
                 }
             }
+            coversFolder.listFiles().orEmpty().forEach { it.delete() }
             revisions.update { it + 1 }
             count
         }

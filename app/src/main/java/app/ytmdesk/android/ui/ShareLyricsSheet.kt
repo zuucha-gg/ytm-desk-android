@@ -51,6 +51,7 @@ internal fun ShareLyricsDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val strings = LocalDeskStrings.current
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val selectedIndices = remember(track.id) {
@@ -121,7 +122,7 @@ internal fun ShareLyricsDialog(
                                 .clickable {
                                     if (checked) selectedIndices.remove(idx)
                                     else if (selectedIndices.size < 6) selectedIndices.add(idx)
-                                    else android.widget.Toast.makeText(context, "最多选择 6 行歌词", android.widget.Toast.LENGTH_SHORT).show()
+                                    else android.widget.Toast.makeText(context, strings("最多选择 6 行歌词"), android.widget.Toast.LENGTH_SHORT).show()
                                 }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -157,10 +158,10 @@ internal fun ShareLyricsDialog(
                                         putExtra(Intent.EXTRA_TEXT, "${track.title} — ${track.artist}")
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    context.startActivity(Intent.createChooser(share, "分享歌词海报"))
+                                    context.startActivity(Intent.createChooser(share, strings("分享歌词海报")))
                                     onDismiss()
                                 } else {
-                                    android.widget.Toast.makeText(context, "生成图片失败", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(context, strings("生成图片失败"), android.widget.Toast.LENGTH_SHORT).show()
                                 }
                             }
                         },

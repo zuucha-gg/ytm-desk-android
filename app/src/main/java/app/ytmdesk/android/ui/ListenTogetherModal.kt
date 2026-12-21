@@ -270,11 +270,12 @@ internal fun ListenTogetherModal(
                                 fontSize = 12.sp,
                             )
                             Spacer(Modifier.width(8.dp))
+                            val strings = LocalDeskStrings.current
                             Button(
                                 onClick = {
                                     val clip = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     clip.setPrimaryClip(ClipData.newPlainText("共同收听邀请码", state.inviteCode.ifBlank { state.roomCode }))
-                                    Toast.makeText(context, "邀请码已复制", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, strings("邀请码已复制"), Toast.LENGTH_SHORT).show()
                                 },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             ) { Text(LocalDeskStrings.current("复制邀请码"), fontSize = 12.sp) }
@@ -357,11 +358,12 @@ internal fun ListenTogetherModal(
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                val memberStrings = LocalDeskStrings.current
                                 val badge = buildString {
                                     if (user.isHost) append("👑 ")
-                                    append(user.username.ifBlank { "听众" })
-                                    if (user.userId == state.userId) append(" (我)")
-                                    if (!user.isConnected) append(" · 离线")
+                                    append(user.username.ifBlank { memberStrings("听众") })
+                                    if (user.userId == state.userId) append(memberStrings(" (我)"))
+                                    if (!user.isConnected) append(memberStrings(" · 离线"))
                                 }
                                 Text(badge, modifier = Modifier.weight(1f), fontSize = 13.sp)
                                 if (state.role == LtRole.HOST && user.userId != state.userId) {

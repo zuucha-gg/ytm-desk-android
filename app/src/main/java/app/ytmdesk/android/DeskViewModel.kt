@@ -79,7 +79,14 @@ data class DeskState(
     val desktopLyricKey: String? = null,
     val desktopLyricRevision: Long = -1,
     val remoteQuality: app.ytmdesk.android.playback.AudioQuality? = null,
+    val isOnline: Boolean = true,
+    val manualOfflineMode: Boolean = false,
+    val networkQuality: app.ytmdesk.android.core.NetworkQuality = app.ytmdesk.android.core.NetworkQuality.GOOD,
+    val batchDownloadDone: Int = 0,
+    val batchDownloadTotal: Int = 0,
 ) {
+    val isOffline: Boolean get() = !isOnline || manualOfflineMode
+    val isWeakNetwork: Boolean get() = !isOffline && networkQuality == app.ytmdesk.android.core.NetworkQuality.POOR
     val current get() = queue.getOrNull(index)
     val playbackMessage get() = playbackError ?: if (!buffering) null else
         if (resolvingAudio) "正在获取音源…" else "正在缓冲音频…"
@@ -142,6 +149,34 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     internal val librarySignedIn get() = gateway.signedIn
     internal val externalDownloadsAvailable get() = offline.supportsExternalStorage()
     internal val localTracks = desk.localMusic.tracks
+    internal val offlineToast = desk.offlineToast
+    internal fun resolveCoverUri(trackId: String, remoteUrl: String): String = desk.resolveCoverUri(trackId, remoteUrl)
+    internal fun setManualOfflineMode(enabled: Boolean) {
+        preferences.update { it.copy(offlineMode = enabled) }
+    }
+    private val connectivityManager = app.getSystemService(android.net.ConnectivityManager::class.java)
+    private var networkCallbackRegistered = false
+    private fun refreshOnlineState() {
+        val cm = connectivityManager
+        val active = cm?.activeNetwork
+        val caps = if (active != null) cm.getNetworkCapabilities(active) else null
+        val hasInternet = if (cm == null) true else caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val validated = if (cm == null) true else caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        val downstreamKbps = caps?.linkDownstreamBandwidthKbps ?: 0
+        val quality = desk.networkTracker.updateConnectivity(hasInternet, validated, downstreamKbps)
+        desk.isOnline.value = hasInternet
+        desk.networkQuality.value = quality
+        mutable.update {
+            if (it.isOnline == hasInternet && it.networkQuality == quality) it
+            else it.copy(isOnline = hasInternet, networkQuality = quality)
+        }
+    }
+    private val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) = refreshOnlineState()
+        override fun onLost(network: android.net.Network) = refreshOnlineState()
+        override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) = refreshOnlineState()
+        override fun onUnavailable() = refreshOnlineState()
+    }
     internal fun hasLocalMusicPermission() = desk.localMusic.hasAudioPermission()
     internal suspend fun scanLocalMusic() = desk.localMusic.scan()
     internal fun addLocalMusicFolder(uri: String) {
@@ -160,7 +195,47 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         if (category == LibraryCategory.Local) {
             return CatalogPage(tracks = desk.localMusic.scan(), collections = emptyList(), continuation = null)
         }
-        val page = gateway.library(category, token)
+        suspend fun snapshotFallback(): CatalogPage? {
+            if (token != null) return null
+            val snap = desk.offlineLibrarySnapshot.read()
+            return when (category) {
+                LibraryCategory.Playlists -> if (snap.playlists.isNotEmpty()) {
+                    CatalogPage(tracks = emptyList(), collections = snap.playlists, continuation = null)
+                } else null
+                LibraryCategory.Songs -> if (snap.likedTracks.isNotEmpty()) {
+                    CatalogPage(tracks = snap.likedTracks, collections = emptyList(), continuation = null)
+                } else null
+                LibraryCategory.Albums -> {
+                    val albums = snap.playlists.filter { it.isAlbum }
+                    if (albums.isNotEmpty()) CatalogPage(tracks = emptyList(), collections = albums, continuation = null) else null
+                }
+                else -> null
+            }
+        }
+        if (state.value.isOffline) {
+            return snapshotFallback() ?: CatalogPage(tracks = emptyList(), collections = emptyList(), continuation = null)
+        }
+        val started = System.nanoTime()
+        val page = try {
+            gateway.library(category, token).also {
+                desk.reportNetworkSuccess((System.nanoTime() - started) / 1_000_000)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (app.ytmdesk.android.core.NetworkQualityTracker.isTransientNetworkError(error)) {
+                desk.reportNetworkFailure()
+            }
+            snapshotFallback()?.let { return it }
+            throw error
+        }
+        if (token == null) {
+            if (category == LibraryCategory.Playlists && page.collections.isNotEmpty()) {
+                viewModelScope.launch { desk.offlineLibrarySnapshot.savePlaylists(page.collections) }
+            } else if (category == LibraryCategory.Songs && page.tracks.isNotEmpty()) {
+                viewModelScope.launch { desk.offlineLibrarySnapshot.saveLikedTracks(page.tracks) }
+            }
+        }
         if (category == LibraryCategory.Playlists) rememberHomeRecaps(page)
         if (category == LibraryCategory.Recap && token == null && page.collections.isEmpty() &&
             homeRecapsMutable.value.isEmpty()
@@ -174,19 +249,56 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         return page
     }
     internal suspend fun collectionPage(item: MusicCollection, token: String?): CatalogPage {
-        val page = gateway.collection(item, token)
-        return page.copy(
+        suspend fun snapshotFallback(): CatalogPage? {
+            if (token != null) return null
+            val snap = desk.offlineLibrarySnapshot.read()
+            val tracks = snap.collectionTracks[item.key]
+                ?: if (item.id == "VLLM") snap.likedTracks else null
+            return tracks?.takeIf { it.isNotEmpty() }?.let {
+                CatalogPage(tracks = it, collections = emptyList(), continuation = null)
+            }
+        }
+        if (state.value.isOffline) {
+            return snapshotFallback() ?: CatalogPage(tracks = emptyList(), collections = emptyList(), continuation = null)
+        }
+        val started = System.nanoTime()
+        val page = try {
+            gateway.collection(item, token).also {
+                desk.reportNetworkSuccess((System.nanoTime() - started) / 1_000_000)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (app.ytmdesk.android.core.NetworkQualityTracker.isTransientNetworkError(error)) {
+                desk.reportNetworkFailure()
+            }
+            snapshotFallback()?.let { return it }
+            throw error
+        }
+        val mapped = page.copy(
             tracks = page.tracks.map { OriginalTitleResolver.applyCached(desk, it) },
             shelves = page.shelves.map { sh ->
                 sh.copy(tracks = sh.tracks.map { OriginalTitleResolver.applyCached(desk, it) })
             },
         )
+        if (token == null && mapped.tracks.isNotEmpty()) {
+            viewModelScope.launch { desk.offlineLibrarySnapshot.saveCollectionTracks(item.key, mapped.tracks) }
+        }
+        return mapped
     }
 
+    private var artistResolveJob: Job? = null
     internal fun openArtistPage(artistName: String, videoId: String? = null, onResolved: (MusicCollection) -> Unit) {
-        viewModelScope.launch {
-            val col = withContext(Dispatchers.IO) { gateway.resolveArtistCollection(artistName, videoId) }
-            if (col != null) onResolved(col)
+        artistResolveJob?.cancel()
+        artistResolveJob = viewModelScope.launch {
+            try {
+                val col = withContext(Dispatchers.IO) { gateway.resolveArtistCollection(artistName, videoId) }
+                if (col != null) onResolved(col)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Diagnostics.record("catalog.artist_resolve.failed", e)
+            }
         }
     }
     internal suspend fun createPlaylist(title: String) = gateway.createCollection(title)
@@ -1184,6 +1296,23 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                 catch (e: Exception) { Diagnostics.record("lyrics.romanization.failed", e) }
             }
         }
+        refreshOnlineState()
+        runCatching {
+            connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        }
+        viewModelScope.launch {
+            preferences.state.map { it.offlineMode }.distinctUntilChanged().collect { manual ->
+                val quality = desk.networkTracker.updateManualOffline(manual)
+                desk.networkQuality.value = quality
+                mutable.update { it.copy(manualOfflineMode = manual, networkQuality = quality) }
+            }
+        }
+        viewModelScope.launch {
+            desk.networkQuality.collect { quality ->
+                mutable.update { if (it.networkQuality == quality) it else it.copy(networkQuality = quality) }
+            }
+        }
         viewModelScope.launch {
             offline.changes.collectLatest { val tracks = offline.tracks(); mutable.update { it.copy(downloads = tracks) } }
         }
@@ -1247,7 +1376,13 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                 delay(500)
                 try {
                     withTimeoutOrNull(12_000) {
-                        lyricsRepository.discover(next, gateway, 0, saveResult = false) { rows, statuses ->
+                        lyricsRepository.discover(
+                            next,
+                            gateway,
+                            0,
+                            saveResult = false,
+                            offlineOnly = state.value.isOffline || state.value.isWeakNetwork,
+                        ) { rows, statuses ->
                             if (rows.isNotEmpty()) warmed = WarmLyrics(next.id, rows, statuses)
                         }
                     }
@@ -1355,15 +1490,30 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var mvJob: Job? = null
     internal fun loadMvVideoFor(trackId: String) {
+        if (state.value.isOffline || state.value.isWeakNetwork) return
         if (trackId.startsWith("local:") || mvVideoUrlMutable.value?.first == trackId) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val url = runCatching { gateway.videoStreamUrl(trackId) }.getOrNull()
-            if (url != null) mvVideoUrlMutable.value = trackId to url
+        mvJob?.cancel()
+        mvJob = viewModelScope.launch(Dispatchers.IO) {
+            val url = try {
+                gateway.videoStreamUrl(trackId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (url != null && mutable.value.current?.id == trackId) {
+                mvVideoUrlMutable.value = trackId to url
+            }
         }
     }
 
-    internal fun clearMvVideo() { mvVideoUrlMutable.value = null }
+    internal fun clearMvVideo() {
+        mvJob?.cancel()
+        mvJob = null
+        mvVideoUrlMutable.value = null
+    }
 
     internal suspend fun allCollectionTracks(
         item: MusicCollection, loaded: List<Track> = emptyList(), continuation: String? = null,
@@ -1405,11 +1555,29 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                 while (currentBatch != null) {
                     val tracks = currentBatch()
                     totalFound += tracks.size
-                    val pending = tracks.filter { offline.audio(it.id) == null }
+                    val alreadyDownloaded = tracks.mapNotNullTo(hashSetOf()) { t ->
+                        t.id.takeIf { offline.audio(it) != null }
+                    }
+                    val pending = app.ytmdesk.android.playback.OfflineQueueNavigator.filterBatchDownloadCandidates(
+                        tracks,
+                        alreadyDownloaded,
+                    )
+                    mutable.update { it.copy(batchDownloadDone = 0, batchDownloadTotal = pending.size) }
                     for ((index, track) in pending.withIndex()) {
-                        mutable.update { it.copy(downloading = track.id, offlineNotice = "正在下载 ${index + 1}/${pending.size} · ${track.title}") }
+                        mutable.update {
+                            it.copy(
+                                downloading = track.id,
+                                batchDownloadDone = index,
+                                batchDownloadTotal = pending.size,
+                                offlineNotice = "正在离线下载 ${index + 1} / ${pending.size} 首",
+                            )
+                        }
                         try {
-                            if (offline.save(track)) saved++
+                            if (offline.save(track)) {
+                                saved++
+                                lyricsRepository.prefetchForOffline(track, gateway)
+                            }
+                            mutable.update { it.copy(batchDownloadDone = index + 1) }
                         } catch (error: CancellationException) { throw error }
                         catch (error: Exception) {
                             failed++
@@ -1435,7 +1603,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                 mutable.update { it.copy(offlineNotice = "无法读取合集，请检查网络") }
             } finally {
                 val tracks = withContext(NonCancellable) { offline.tracks() }
-                mutable.update { it.copy(downloading = null, downloads = tracks) }
+                mutable.update { it.copy(downloading = null, downloads = tracks, batchDownloadDone = 0, batchDownloadTotal = 0) }
             }
         }
     }
@@ -1463,14 +1631,19 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             load { gateway.searchPage(clean, section) }
         }
     }
+    private var loadMoreSearchJob: Job? = null
     internal fun loadMoreSearch() {
         val meta = searchMetaMutable.value
         val token = meta.continuation ?: return
-        if (meta.loadingMore || lastSearchQuery.isBlank()) return
+        val querySnapshot = lastSearchQuery
+        val sectionSnapshot = lastSearchSection
+        if (meta.loadingMore || querySnapshot.isBlank()) return
         searchMetaMutable.value = meta.copy(loadingMore = true)
-        viewModelScope.launch {
+        loadMoreSearchJob?.cancel()
+        loadMoreSearchJob = viewModelScope.launch {
             try {
-                val page = gateway.searchPage(lastSearchQuery, lastSearchSection, continuation = token)
+                val page = gateway.searchPage(querySnapshot, sectionSnapshot, continuation = token)
+                if (lastSearchQuery != querySnapshot || lastSearchSection != sectionSnapshot) return@launch
                 val newTracks = filterBlockedTracks(page.tracks).map { OriginalTitleResolver.applyCached(desk, it) }
                 val existingTrackIds = mutable.value.tracks.map { it.id }.toSet()
                 val addedTracks = newTracks.filterNot { it.id in existingTrackIds }
@@ -1485,7 +1658,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                                 if (fmt != t.title) updates[t.id] = fmt
                             }
                         }
-                        if (updates.isNotEmpty()) {
+                        if (updates.isNotEmpty() && lastSearchQuery == querySnapshot && lastSearchSection == sectionSnapshot) {
                             mutable.update { cur ->
                                 cur.copy(tracks = cur.tracks.map { t -> updates[t.id]?.let { t.copy(title = it) } ?: t })
                             }
@@ -1504,7 +1677,9 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                searchMetaMutable.value = searchMetaMutable.value.copy(loadingMore = false)
+                if (lastSearchQuery == querySnapshot && lastSearchSection == sectionSnapshot) {
+                    searchMetaMutable.value = searchMetaMutable.value.copy(loadingMore = false)
+                }
             }
         }
     }
@@ -1526,6 +1701,9 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun load(home: Boolean = false, block: suspend () -> CatalogPage) {
         request?.cancel()
+        loadMoreSearchJob?.cancel()
+        loadMoreSearchJob = null
+        if (home) lastSearchQuery = ""
         request = viewModelScope.launch {
             mutable.update { it.copy(loading = true, tracks = emptyList(), error = null) }
             catalogCollectionsMutable.value = emptyList()
@@ -1683,11 +1861,22 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun playOnPhone(track: Track, queue: List<Track>, queueInPlaybackOrder: Boolean = false, radio: String? = null) {
         val p = controller ?: return
+        if (state.value.isOffline && !desk.isTrackPlayableOffline(track.id)) {
+            desk.offlineToast.tryEmit("当前处于离线模式，该歌曲未下载")
+            return
+        }
         val items = queue.takeIf { it.any { song -> song.id == track.id } } ?: listOf(track)
         val index = items.indexOfFirst { it.id == track.id }
         mutable.update { it.copy(queue = items, index = index, buffering = true, resolvingAudio = true,
             position = 0, duration = 0, playbackError = null) }
-        p.setMediaItems(items.map { it.mediaItem(radio = radio) }, index, 0)
+        p.setMediaItems(
+            items.map { song ->
+                val resolvedArt = desk.resolveCoverUri(song.id, song.artwork)
+                song.copy(artwork = resolvedArt).mediaItem(radio = radio)
+            },
+            index,
+            0,
+        )
         if (queueInPlaybackOrder && !preferences.state.value.persistentShuffle) p.shuffleModeEnabled = false
         p.prepare(); p.play()
     }
@@ -1700,8 +1889,35 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             player.play()
         } else if (player.playWhenReady) player.pause() else player.play()
     }
-    fun next() { if (isRemote()) remoteCommand("next") else controller?.seekToNextMediaItem() }
-    fun previous() { if (isRemote()) remoteCommand("previous") else controller?.seekToPrevious() }
+    private fun skipOfflineTrack(direction: Int) {
+        val p = controller ?: return
+        val count = p.mediaItemCount
+        if (count <= 0) return
+        val ids = (0 until count).map { p.getMediaItemAt(it).mediaId }
+        val target = app.ytmdesk.android.playback.OfflineQueueNavigator.findNextPlayableIndex(
+            trackIds = ids,
+            currentIndex = p.currentMediaItemIndex,
+            direction = direction,
+            repeatMode = p.repeatMode,
+        ) { id -> desk.isTrackPlayableOffline(id) }
+        if (target != null) {
+            p.seekToDefaultPosition(target)
+            if (p.playbackState == Player.STATE_IDLE) p.prepare()
+            p.play()
+        } else {
+            desk.offlineToast.tryEmit("离线队列中没有可播放的已下载歌曲")
+        }
+    }
+    fun next() {
+        if (isRemote()) remoteCommand("next")
+        else if (state.value.isOffline) skipOfflineTrack(1)
+        else controller?.seekToNextMediaItem()
+    }
+    fun previous() {
+        if (isRemote()) remoteCommand("previous")
+        else if (state.value.isOffline) skipOfflineTrack(-1)
+        else controller?.seekToPrevious()
+    }
     fun shuffle() { if (isRemote()) remoteCommand("queue-shuffle") else controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled } }
     fun repeat() { if (isRemote()) remoteCommand("queue-repeat") else controller?.let { it.repeatMode = when(it.repeatMode) { Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL; Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE; else -> Player.REPEAT_MODE_OFF } } }
     fun seek(position: Long) { if (isRemote()) remoteCommand("seek", value = position) else { controller?.seekTo(position); sync() } }
@@ -2522,7 +2738,8 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             lyricsRepository.discover(track, gateway, duration(state.value) ?: 0, saveResult,
                 awaitDuration = { timeout -> withTimeoutOrNull(timeout) {
                     state.map(::duration).filterNotNull().first()
-                } }) { candidates, statuses ->
+                } },
+                offlineOnly = state.value.isOffline) { candidates, statuses ->
                 if (mutable.value.current?.id == track.id) mutable.update { current ->
                     val pin = current.selectedSource ?: candidates.firstOrNull { it.pinned }?.key
                     val available = lyricsRepository.sorted(mergeDiscoveredLyrics(current.candidates, candidates,
@@ -2540,7 +2757,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val raw = withContext(Dispatchers.IO) {
-                    getApplication<Application>().contentResolver.openInputStream(uri)!!.use { stream ->
+                    requireNotNull(getApplication<Application>().contentResolver.openInputStream(uri)).use { stream ->
                         val bytes = stream.readLimited(2_000_000)
                         val text = bytes.toString(Charsets.UTF_8)
                         require('\uFFFD' !in text)
@@ -2559,6 +2776,10 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     internal suspend fun reportLimusicLyric(key: String, reason: String): Boolean =
         lyricsRepository.sources.reportLimusic(key, reason)
     override fun onCleared() {
+        if (networkCallbackRegistered) {
+            networkCallbackRegistered = false
+            runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+        }
         desk.remoteCommandHandler = null
         desk.remotePlaybackState.value = null
         listenTogetherController.leaveRoom()

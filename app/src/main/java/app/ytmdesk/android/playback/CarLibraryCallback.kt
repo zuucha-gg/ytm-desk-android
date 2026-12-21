@@ -77,7 +77,16 @@ internal open class CarLibraryCallback(private val desk: DeskApplication, privat
         }
         resolved.map { item ->
             val source = if (desk.offline.audio(item.mediaId) == null) "track" else "offline"
-            item.buildUpon().setUri("ytmdesk://$source/${item.mediaId}").build()
+            val localCover = desk.offline.coverFile(item.mediaId)
+            val builder = item.buildUpon().setUri("ytmdesk://$source/${item.mediaId}")
+            if (localCover != null) {
+                builder.setMediaMetadata(
+                    item.mediaMetadata.buildUpon()
+                        .setArtworkUri(android.net.Uri.fromFile(localCover))
+                        .build(),
+                )
+            }
+            builder.build()
         }
     }
 

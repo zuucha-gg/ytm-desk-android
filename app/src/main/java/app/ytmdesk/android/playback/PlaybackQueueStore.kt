@@ -73,7 +73,7 @@ internal val MediaItem.radio get() = mediaMetadata.extras?.getString(radioKey)
 
 internal fun Track.mediaItem(uri: String? = null, radio: String? = null): MediaItem = MediaItem.Builder().setMediaId(id)
     .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setDisplayTitle(title).setArtist(artist).setSubtitle(artist)
-        .setArtworkUri(artwork.takeIf { it.startsWith("https://") }?.let(Uri::parse))
+        .setArtworkUri(artwork.takeIf { it.startsWith("https://") || it.startsWith("file://") }?.let(Uri::parse))
         .setIsBrowsable(false).setIsPlayable(true).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
         .apply { if (radio != null) setExtras(Bundle().apply { putString(radioKey, radio) }) }.build())
     .apply { if (uri != null) setUri(uri) }.build()

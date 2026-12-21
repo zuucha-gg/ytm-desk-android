@@ -117,10 +117,11 @@ internal fun EqualizerPanel(eq: DeskEqualizer, remote: Boolean, close: () -> Uni
             dismissButton = { TextButton(onClick = { slotName = null }) { Text(LocalDeskStrings.current("取消")) } })
     }
     if (autoEqOpen) {
+        val strings = LocalDeskStrings.current
         AutoEqPickerDialog(repo = autoEqRepo, onPick = { entry, pickedCurve ->
             eq.applyCurve(pickedCurve)
             autoEqOpen = false
-            android.widget.Toast.makeText(context, "已套用 AutoEQ：${entry.name}", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(context, strings("已套用 AutoEQ：${entry.name}"), android.widget.Toast.LENGTH_SHORT).show()
         }, onClose = { autoEqOpen = false })
     }
 }

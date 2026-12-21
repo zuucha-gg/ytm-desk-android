@@ -51,7 +51,7 @@ object ConnectClient {
         DatagramSocket().use { socket ->
             socket.broadcast = true
             val targets = mutableSetOf(InetAddress.getByName("255.255.255.255"))
-            NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }.forEach { network ->
+            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().filter { it.isUp && !it.isLoopback }.forEach { network ->
                 network.interfaceAddresses.mapNotNullTo(targets) { it.broadcast }
             }
             extraTargets.forEach { ip ->

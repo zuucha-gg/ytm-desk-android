@@ -826,6 +826,7 @@ internal fun AppearanceOverridesGroup(
 
         HorizontalDivider()
         val fontCtx = LocalContext.current
+        val strings = LocalDeskStrings.current
         var pickingHeading by remember { mutableStateOf(false) }
         val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
@@ -841,9 +842,9 @@ internal fun AppearanceOverridesGroup(
                     if (pickingHeading) it.copy(customHeadingFontPath = dest.absolutePath)
                     else it.copy(customBodyFontPath = dest.absolutePath)
                 }
-                android.widget.Toast.makeText(fontCtx, "已应用自定义字体", android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(fontCtx, strings("已应用自定义字体"), android.widget.Toast.LENGTH_SHORT).show()
             }.onFailure {
-                android.widget.Toast.makeText(fontCtx, "字体文件无效或无法读取 (请选 TTF / OTF)", android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(fontCtx, strings("字体文件无效或无法读取 (请选 TTF / OTF)"), android.widget.Toast.LENGTH_SHORT).show()
             }
         }
         Text(LocalDeskStrings.current("预设字体"), fontSize = 13.sp, fontWeight = FontWeight.Medium)

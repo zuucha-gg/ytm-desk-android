@@ -7,6 +7,7 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -40,7 +41,10 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: MusicCollection?,
     open: (MusicCollection) -> Unit, modifier: Modifier, initialCategory: LibraryCategory,
-    close: () -> Unit, signIn: () -> Unit, openDownloads: () -> Unit = {}, columns: Int = 2, compact: Boolean = false) {
+    close: () -> Unit, signIn: () -> Unit, openDownloads: () -> Unit = {},
+    onCategoryChange: (LibraryCategory) -> Unit = {},
+    backEnabled: Boolean = true,
+    columns: Int = 2, compact: Boolean = false) {
     val scope = rememberCoroutineScope()
     var category by remember(initialCategory) { mutableStateOf(initialCategory) }
     val uriHandler = LocalUriHandler.current
@@ -66,7 +70,9 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                 playlistEntryIds = base?.playlistEntryIds.orEmpty() + next.playlistEntryIds,
                 continuation = next.continuation.takeUnless { it == token })
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { notice = "读取失败，请检查网络和登录状态。" }
+        catch (_: Exception) {
+            if (page == null) notice = "读取失败，请检查网络和登录状态。"
+        }
         finally { busy = false }
     }
     fun editPlaylist(action: suspend () -> Unit) {
@@ -101,9 +107,14 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
         }
     }
     var filterText by remember(collection?.key) { mutableStateOf("") }
+    var onlyOffline by remember(collection?.key, category) { mutableStateOf(false) }
+    val downloadedIds = remember(state.downloads) { state.downloads.mapTo(hashSetOf()) { it.id } }
+    BackHandler(enabled = backEnabled && collection != null && filterText.isNotEmpty()) {
+        filterText = ""
+    }
     var autoPagesLoaded by remember(collection?.key) { mutableIntStateOf(0) }
-    LaunchedEffect(collection?.key, category, vm.librarySignedIn, options.localMusicFolders) {
-        if (collection != null || vm.librarySignedIn || isLocal) load()
+    LaunchedEffect(collection?.key, category, vm.librarySignedIn, options.localMusicFolders, state.isOffline) {
+        if (collection != null || vm.librarySignedIn || isLocal || state.isOffline) load()
     }
     LaunchedEffect(collection?.key, page?.continuation, busy) {
         val nextTok = page?.continuation ?: return@LaunchedEffect
@@ -161,7 +172,10 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                 LibraryCategory.entries.forEach { value ->
                     FilterChip(
                         value == category,
-                        onClick = { category = value },
+                        onClick = {
+                            category = value
+                            onCategoryChange(value)
+                        },
                         enabled = !busy,
                         shape = RoundedCornerShape(50),
                         modifier = if (compact) Modifier.height(30.dp) else Modifier,
@@ -178,7 +192,7 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                 }
             }
         }
-        if (collection == null && !vm.librarySignedIn && !isRecap && !isLocal) {
+        if (collection == null && !vm.librarySignedIn && !isRecap && !isLocal && !state.isOffline) {
             TextButton(onClick = signIn, modifier = Modifier.padding(12.dp)) { Text(LocalDeskStrings.current("登录以查看保存的歌单和账号记录")) }
             return
         }
@@ -196,9 +210,13 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
             if (pinnedOrder.isEmpty()) rawCollections
             else rawCollections.sortedBy { pinnedOrder[it.id] ?: Int.MAX_VALUE }
         }
-        val visibleSongs = remember(songs, filterText) {
+        val visibleSongs = remember(songs, filterText, onlyOffline, downloadedIds) {
             val q = filterText.trim().lowercase()
-            if (q.isEmpty()) songs else songs.filter { it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) }
+            songs.filter { song ->
+                val matchesQuery = q.isEmpty() || song.title.lowercase().contains(q) || song.artist.lowercase().contains(q)
+                val matchesOffline = !onlyOffline || song.id in downloadedIds || song.id.startsWith("local:")
+                matchesQuery && matchesOffline
+            }
         }
         LazyColumn(
             Modifier.weight(1f),
@@ -360,7 +378,21 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                     busy = busy,
                     compact = compact)
                 }
-                state.offlineNotice?.let { Text(it, Modifier.padding(top = 8.dp), color = colors.onSurfaceVariant) }
+                if (state.downloading != null && state.batchDownloadTotal > 0) {
+                    Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LinearProgressIndicator(
+                            progress = { (state.batchDownloadDone.toFloat() / state.batchDownloadTotal.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "正在离线下载 ${state.batchDownloadDone} / ${state.batchDownloadTotal} 首",
+                            color = colors.primary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                } else {
+                    state.offlineNotice?.let { Text(it, Modifier.padding(top = 8.dp), color = colors.onSurfaceVariant) }
+                }
             }
             if (collection?.isArtist == true && rows?.shelves?.isNotEmpty() == true) {
                 itemsIndexed(rows.shelves, key = { idx, sh -> "artist-shelf:$idx:${sh.title}" }) { _, shelf ->
@@ -395,14 +427,42 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                 if (collection != null && rows.continuation == null)
                     TextButton(onClick = { scope.launch { load() } }) { Text(LocalDeskStrings.current("重新加载")) }
             }
-            if (collection != null && songs.isNotEmpty()) item("track-list-title") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (collection == null && category == LibraryCategory.Songs && songs.isNotEmpty()) item("liked-offline-filter") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     BrowseSectionTitle(
-                        if (filterText.isNotBlank()) "歌曲 · ${visibleSongs.size} / ${songs.size} 首"
-                        else if (rows?.continuation == null) "歌曲 · ${songs.size} 首"
-                        else "歌曲 · ${songs.size} 首…",
+                        if (onlyOffline) "歌曲 · ${visibleSongs.size} / ${songs.size} 首" else "歌曲 · ${songs.size} 首",
                         compact = compact,
                     )
+                    FilterChip(
+                        selected = onlyOffline,
+                        onClick = { onlyOffline = !onlyOffline },
+                        label = { Text("仅看已离线", fontSize = 12.sp) },
+                    )
+                }
+            }
+            if (collection != null && songs.isNotEmpty()) item("track-list-title") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        BrowseSectionTitle(
+                            if (filterText.isNotBlank() || onlyOffline) "歌曲 · ${visibleSongs.size} / ${songs.size} 首"
+                            else if (rows?.continuation == null) "歌曲 · ${songs.size} 首"
+                            else "歌曲 · ${songs.size} 首…",
+                            compact = compact,
+                        )
+                        FilterChip(
+                            selected = onlyOffline,
+                            onClick = { onlyOffline = !onlyOffline },
+                            label = { Text("仅看已离线", fontSize = 12.sp) },
+                        )
+                    }
                     OutlinedTextField(
                         value = filterText,
                         onValueChange = { filterText = it.take(80) },
@@ -620,7 +680,7 @@ private fun CollectionHero(item: MusicCollection, playEnabled: Boolean, onPlay: 
                 PlayerButton(Glyph.Shuffle, "随机播放歌单", colors.primary, enabled = shuffleEnabled, onClick = onShuffle)
                 if (showDownload) PlayerButton(
                     if (downloading) Glyph.Close else Glyph.Download,
-                    if (downloading) "停止下载" else "下载全部",
+                    if (downloading) "取消下载" else "全部下载离线",
                     if (downloading || downloadEnabled) colors.primary else colors.onSurfaceVariant,
                     enabled = downloading || downloadEnabled,
                     onClick = if (downloading) onCancel else onDownload,
@@ -648,7 +708,7 @@ private fun CollectionHero(item: MusicCollection, playEnabled: Boolean, onPlay: 
                 PlayerIcon(if (downloading) Glyph.Close else Glyph.Download, null,
                     if (downloading || downloadEnabled) colors.primary else colors.onSurfaceVariant, 17)
                 Spacer(Modifier.width(5.dp))
-                Text(if (downloading) "停止下载" else "下载全部")
+                Text(if (downloading) "取消下载" else "全部下载离线")
             }
             if (onAdd != null || onRename != null || onShare != null || onOpenOfficial != null) Box {
                 PlayerButton(Glyph.More, "歌单选项", colors.onSurface, !busy) { menu = true }

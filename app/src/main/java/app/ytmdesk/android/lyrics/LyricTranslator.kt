@@ -163,7 +163,7 @@ internal class LyricTranslator(context: Context) {
         val cached = cache[key]
         if (cached != null) { publish(cached); return }
         val wanted = lyrics.lines.withIndex().filter {
-            it.value.translation.isNullOrBlank() && it.value.text.isNotBlank() && it.value.text.length <= 400
+            it.value.translation.isNullOrBlank() && it.value.text.isNotBlank() && !LrcParser.isInterlude(it.value.text) && it.value.text.length <= 400
         }
         val rows = linkedMapOf<Int, String>()
         val providers = linkedSetOf<String>()

@@ -111,6 +111,7 @@ import app.ytmdesk.android.ui.HomeRecommendationShelf
 import app.ytmdesk.android.ui.CollectionShelf
 import app.ytmdesk.android.ui.BrowseSectionTitle
 import app.ytmdesk.android.ui.DeskBackdrop
+import app.ytmdesk.android.ui.DeskBackNavigation
 import app.ytmdesk.android.ui.AudioEffectsDialog
 import app.ytmdesk.android.ui.AudioQualityDetailDialog
 import app.ytmdesk.android.ui.BlockedArtistsSettingsGroup
@@ -315,7 +316,8 @@ class MainActivity : FragmentActivity() {
                             verifiedBetter = verifiedBetter, verifyBetter = ::openBetterVerification,
                             language = language, selectLanguage = { language = it; it.save(this) },
                             authorizeDiscord = ::authorizeDiscord, openPlayerRequest = openPlayerRequest,
-                            widgetRouteRequest = widgetRouteRequest)
+                            widgetRouteRequest = widgetRouteRequest,
+                            onExitToBackground = { if (!moveTaskToBack(true)) finish() })
                     }
                 }
             }
@@ -345,7 +347,8 @@ class MainActivity : FragmentActivity() {
 @Composable
 private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: DeskLanguage,
     selectLanguage: (DeskLanguage) -> Unit, authorizeDiscord: () -> Unit,
-    openPlayerRequest: Int, widgetRouteRequest: WidgetRouteRequest?, verifiedBetter: Int, verifyBetter: () -> Unit, vm: DeskViewModel = viewModel()) {
+    openPlayerRequest: Int, widgetRouteRequest: WidgetRouteRequest?, verifiedBetter: Int, verifyBetter: () -> Unit,
+    onExitToBackground: () -> Unit, vm: DeskViewModel = viewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     val devices by vm.devices.collectAsStateWithLifecycle()
     val appOptions by vm.preferences.state.collectAsStateWithLifecycle()
@@ -388,12 +391,15 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
     var lyricsPage by rememberSaveable { mutableStateOf(false) }
     var accountMenu by remember { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
-    var downloads by remember { mutableStateOf(false) }
+    var downloads by rememberSaveable { mutableStateOf(false) }
+    var downloadsReturnToLibrary by rememberSaveable { mutableStateOf(false) }
     var library by rememberSaveable { mutableStateOf(false) }
     var libraryCategory by rememberSaveable { mutableStateOf(LibraryCategory.Playlists) }
     var collectionTrail by remember { mutableStateOf(emptyList<MusicCollection>()) }
+    var searchFocused by remember { mutableStateOf(false) }
+    var searchClearFocusNonce by remember { mutableIntStateOf(0) }
     val collection = collectionTrail.lastOrNull()
-    val openCollection: (MusicCollection) -> Unit = { collectionTrail = collectionTrail + it }
+    val openCollection: (MusicCollection) -> Unit = { collectionTrail = DeskBackNavigation.pushCollection(collectionTrail, it) }
     val ctxController = remember(vm) {
         ContextMenuController(
             openTrack = { track, qIdx -> contextTarget = ContextMenuTarget.Song(track, qIdx) },
@@ -402,7 +408,7 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                 vm.openArtistPage(artistName, vid) { artistCol ->
                     expanded = false
                     lyricsPage = false
-                    collectionTrail = collectionTrail + artistCol
+                    collectionTrail = DeskBackNavigation.pushCollection(collectionTrail, artistCol)
                 }
             },
         )
@@ -485,18 +491,35 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
             if (tab == "设备" || tab == "音乐库") tab = "首页"
             settings = false
             accountMenu = false
+            showListenTogether = false
+            editHomeOpen = false
+            contextTarget = null
             collectionTrail = emptyList()
             library = false
+            downloadsReturnToLibrary = false
             lyricsPage = false
             expanded = true
         }
     }
-    val onHome = tab == "首页" && !expanded && !library && collection == null
+    val onHome = tab == "首页" && !(expanded && state.current != null) && !library && collection == null
+    var theaterMode by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.current == null) {
+        if (state.current == null) {
+            expanded = false
+            theaterMode = false
+            lyricsPage = false
+        }
+    }
     fun selectTab(label: String) {
+        expanded = false
+        lyricsPage = false
+        theaterMode = false
+        downloadsReturnToLibrary = false
         if (label == "首页") {
             resetSearch()
-            expanded = false
-            lyricsPage = false
+        }
+        if (label != "最近") {
+            downloads = false
         }
         tab = label
         library = label == "音乐库"
@@ -504,7 +527,6 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
         collectionTrail = emptyList()
         if (label == "队列") vm.refreshRemoteQueue()
     }
-    var theaterMode by rememberSaveable { mutableStateOf(false) }
     var searchFocusNonce by remember { mutableIntStateOf(0) }
     LaunchedEffect(widgetRouteRequest?.nonce) {
         val req = widgetRouteRequest ?: return@LaunchedEffect
@@ -570,17 +592,95 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
             delay(4L * 60L * 60L * 1000L)
         }
     }
-    BackHandler(theaterMode || expanded || library || collection != null || (onHome && query.isNotEmpty())) {
-        when {
-            theaterMode -> theaterMode = false
-            expanded -> expanded = false
-            collection != null -> collectionTrail = collectionTrail.dropLast(1)
-            library -> { library = false; if (tab == "音乐库") tab = "首页" }
-            else -> resetSearch()
+    BackHandler(enabled = true) {
+        val navState = DeskBackNavigation.State(
+            tab = tab,
+            library = library,
+            libraryCategory = libraryCategory,
+            downloads = downloads,
+            downloadsReturnToLibrary = downloadsReturnToLibrary,
+            collectionTrail = collectionTrail,
+            expanded = expanded,
+            lyricsPage = lyricsPage,
+            theaterMode = theaterMode,
+            hasCurrentTrack = state.current != null,
+            searchFocused = searchFocused,
+            hasSearchQuery = query.isNotEmpty() || submittedQuery != null,
+            hasOpenDialogOrSheet = contextTarget != null ||
+                contextSimilarTrack != null ||
+                contextCommentsTrack != null ||
+                contextLyricsTrack != null ||
+                settings ||
+                accountMenu ||
+                showListenTogether ||
+                editHomeOpen ||
+                uploadedUrl != null ||
+                availableUpdate != null,
+        )
+        when (DeskBackNavigation.resolveBack(navState)) {
+            DeskBackNavigation.Action.DismissOverlay -> {
+                when {
+                    contextTarget != null -> contextTarget = null
+                    contextSimilarTrack != null -> contextSimilarTrack = null
+                    contextCommentsTrack != null -> contextCommentsTrack = null
+                    contextLyricsTrack != null -> contextLyricsTrack = null
+                    uploadedUrl != null -> uploadedUrl = null
+                    editHomeOpen -> editHomeOpen = false
+                    accountMenu -> accountMenu = false
+                    showListenTogether -> showListenTogether = false
+                    availableUpdate != null && !autoUpdateInstalling -> availableUpdate = null
+                    settings -> settings = false
+                }
+            }
+            DeskBackNavigation.Action.CloseTheaterMode -> theaterMode = false
+            DeskBackNavigation.Action.CollapsePlayer -> expanded = false
+            DeskBackNavigation.Action.PopCollection -> collectionTrail = collectionTrail.dropLast(1)
+            DeskBackNavigation.Action.CloseLibraryOverlay -> library = false
+            DeskBackNavigation.Action.ReturnToLibraryFromDownloads -> {
+                downloads = false
+                downloadsReturnToLibrary = false
+                tab = DeskBackNavigation.TAB_LIBRARY
+                library = true
+            }
+            DeskBackNavigation.Action.CloseDownloadsSubView -> {
+                downloads = false
+                downloadsReturnToLibrary = false
+            }
+            DeskBackNavigation.Action.ClearSearchFocus -> {
+                searchClearFocusNonce++
+                searchFocused = false
+            }
+            DeskBackNavigation.Action.ResetSearch -> {
+                searchClearFocusNonce++
+                searchFocused = false
+                resetSearch()
+            }
+            DeskBackNavigation.Action.NavigateToHome -> {
+                tab = DeskBackNavigation.TAB_HOME
+                library = false
+                downloads = false
+                downloadsReturnToLibrary = false
+                collectionTrail = emptyList()
+            }
+            DeskBackNavigation.Action.ExitToBackground -> onExitToBackground()
         }
+    }
+    LaunchedEffect(vm) {
+        vm.offlineToast.collect { msg ->
+            android.widget.Toast.makeText(context, strings(msg), android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    val downloadedIds = remember(state.downloads) { state.downloads.mapTo(hashSetOf()) { it.id } }
+    val offlineUi = remember(state.isOffline, downloadedIds) {
+        OfflineUiContext(
+            isOffline = state.isOffline,
+            downloadedIds = downloadedIds,
+            resolveCover = vm::resolveCoverUri,
+        )
     }
     CompositionLocalProvider(
         LocalContextMenu provides ctxController,
+        LocalOfflineUi provides offlineUi,
         LocalTrackQuickAction provides { track, action, qIdx ->
             when (action) {
                 "next" -> vm.enqueueNext(track)
@@ -591,7 +691,7 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
     Box(Modifier.fillMaxSize()) {
     DeskBackdrop(
         theme,
-        state.current?.artwork?.takeIf { expanded || (appOptions.ambientGlow && !appOptions.performanceMode) },
+        state.current?.let { vm.resolveCoverUri(it.id, it.artwork) }?.takeIf { expanded || (appOptions.ambientGlow && !appOptions.performanceMode) },
         state.playing,
         if (expanded) appOptions.coverBackdropMode else "off",
         Modifier.matchParentSize(),
@@ -644,6 +744,91 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                 }
             }
         }
+        if (state.isOffline) {
+            Surface(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp).fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = colors.tertiaryContainer,
+                tonalElevation = 1.dp,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PlayerIcon(Glyph.Download, null, colors.onTertiaryContainer, 16)
+                    Text(
+                        if (!state.isOnline) "当前无网络 · 离线模式" else "已开启离线模式",
+                        modifier = Modifier.weight(1f),
+                        color = colors.onTertiaryContainer,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(
+                        onClick = {
+                            collectionTrail = emptyList()
+                            library = false
+                            expanded = false
+                            tab = DeskBackNavigation.TAB_RECENT
+                            downloads = true
+                            downloadsReturnToLibrary = false
+                        },
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) { Text("离线下载", fontSize = 12.sp) }
+                    if (state.manualOfflineMode) {
+                        FilledTonalButton(
+                            onClick = { vm.setManualOfflineMode(false) },
+                            modifier = Modifier.height(30.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        ) { Text("退出离线", fontSize = 12.sp) }
+                    }
+                }
+            }
+        } else if (state.isWeakNetwork) {
+            Surface(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp).fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = colors.secondaryContainer,
+                tonalElevation = 1.dp,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PlayerIcon(Glyph.Download, null, colors.onSecondaryContainer, 16)
+                    Text(
+                        "弱网 · 已自动省流",
+                        modifier = Modifier.weight(1f),
+                        color = colors.onSecondaryContainer,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(
+                        onClick = {
+                            collectionTrail = emptyList()
+                            library = false
+                            expanded = false
+                            tab = DeskBackNavigation.TAB_RECENT
+                            downloads = true
+                            downloadsReturnToLibrary = false
+                        },
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) { Text("已下载曲库", fontSize = 12.sp) }
+                    FilledTonalButton(
+                        onClick = { vm.setManualOfflineMode(true) },
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    ) { Text("切离线模式", fontSize = 12.sp) }
+                }
+            }
+        }
         devices.connected?.let { host ->
             val status = if (devices.selectingTrack) "正在切歌 · 可继续选歌" else "正在控制"
             Text("$status · ${host.name}", Modifier.padding(horizontal = 16.dp, vertical = 3.dp).fillMaxWidth()
@@ -686,13 +871,13 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
         }
         if (devices.connected != null && devices.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (tab != "设备") (devices.error ?: devices.connectionWarning)?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 20.dp)) }
-        val contentRouteKey = when {
-            tab == "设备" -> "tab:devices"
-            expanded && state.current != null -> "expanded"
-            library || collection != null -> "library:${collection?.id.orEmpty()}"
-            tab == "探索" -> "tab:explore"
-            else -> "tab:$tab"
-        }
+        val contentRouteKey = DeskBackNavigation.contentRouteKey(
+            tab = tab,
+            expanded = expanded,
+            hasCurrentTrack = state.current != null,
+            library = library,
+            collection = collection,
+        )
         AnimatedContent(
             targetState = contentRouteKey,
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -802,7 +987,7 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                     }
                     if (connectHost.notice.isNotBlank()) Text(connectHost.notice, color = Muted, fontSize = 12.sp)
                     if (connectHost.pairedPeers.isNotEmpty()) {
-                        RawText("已授权控制本机的设备：${connectHost.pairedPeers.joinToString("、")}", color = Muted, fontSize = 12.sp)
+                        Text("已授权控制本机的设备：${connectHost.pairedPeers.joinToString("、")}", color = Muted, fontSize = 12.sp)
                     }
                 }
                 if (!connected) {
@@ -941,7 +1126,16 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
             LibraryBrowser(vm, state, collection, openCollection, Modifier.weight(1f), libraryCategory,
                 close = { if (collection != null) collectionTrail = collectionTrail.dropLast(1) else { library = false; if (tab == "音乐库") tab = "首页" } },
                 signIn = { accountMenu = true },
-                openDownloads = { collectionTrail = emptyList(); library = false; tab = "最近"; downloads = true },
+                openDownloads = {
+                    val fromLibrary = tab == DeskBackNavigation.TAB_LIBRARY
+                    collectionTrail = emptyList()
+                    library = false
+                    tab = DeskBackNavigation.TAB_RECENT
+                    downloads = true
+                    downloadsReturnToLibrary = fromLibrary
+                },
+                onCategoryChange = { libraryCategory = it },
+                backEnabled = !expanded && !theaterMode,
                 columns = window.collectionColumns, compact = compactLandscape)
         } else if (route == "tab:explore") {
             ExploreBrowser(vm, exploreSection, { exploreSection = it }, play = { track, _ ->
@@ -958,6 +1152,8 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                     if (state.ready && (!devices.busy || devices.selectingTrack)) vm.playRelated(track)
                 },
                 onPickCollection = openCollection,
+                onFocusChanged = { searchFocused = it },
+                clearFocusNonce = searchClearFocusNonce,
                 autoFocusNonce = searchFocusNonce,
                 compact = compactLandscape,
                 history = appOptions.searchHistory,
@@ -1053,8 +1249,8 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
             ) {
                 val recentChipMod = if (compactLandscape) Modifier.height(30.dp) else Modifier
                 val recentChipFs = if (compactLandscape) 12.sp else 13.sp
-                item { FilterChip(!downloads, onClick = { downloads = false }, modifier = recentChipMod, label = { Text("本机记录", maxLines = 1, fontSize = recentChipFs) }) }
-                item { FilterChip(downloads, onClick = { downloads = true }, modifier = recentChipMod, label = { Text("离线音乐", maxLines = 1, fontSize = recentChipFs) }) }
+                item { FilterChip(!downloads, onClick = { downloads = false; downloadsReturnToLibrary = false }, modifier = recentChipMod, label = { Text("本机记录", maxLines = 1, fontSize = recentChipFs) }) }
+                item { FilterChip(downloads, onClick = { downloads = true; downloadsReturnToLibrary = false }, modifier = recentChipMod, label = { Text("离线音乐", maxLines = 1, fontSize = recentChipFs) }) }
                 item { FilterChip(false, onClick = { libraryCategory = LibraryCategory.Local; library = true }, modifier = recentChipMod, label = { Text("本地音乐", maxLines = 1, fontSize = recentChipFs) }) }
                 item { FilterChip(false, onClick = { libraryCategory = LibraryCategory.History; library = true }, modifier = recentChipMod, label = { Text("账号记录", maxLines = 1, fontSize = recentChipFs) }) }
             }
@@ -1861,7 +2057,7 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            RawText(slot.name.ifBlank { "账号 ${slot.id.take(6)}" }, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium, fontSize = 13.sp)
+                            RawText(slot.name.ifBlank { strings("账号 ${slot.id.take(6)}") }, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium, fontSize = 13.sp)
                             if (slot.handle.isNotBlank()) RawText(slot.handle, color = Muted, fontSize = 11.sp)
                         }
                         if (isCurrent) Text("当前", color = colors.primary, fontSize = 12.sp, modifier = Modifier.padding(end = 6.dp))
@@ -2012,6 +2208,7 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
     shareDiagnostics: () -> Unit,
     uploadDiagnostics: () -> Unit, uploadingDiagnostics: Boolean) {
     var section by rememberSaveable { mutableStateOf("") }
+    var settingsQuery by rememberSaveable { mutableStateOf("") }
     var showEqualizer by remember { mutableStateOf(false) }
     var showEffects by remember { mutableStateOf(false) }
     var showOrder by remember { mutableStateOf(false) }
@@ -2036,7 +2233,14 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
     val context = LocalContext.current
     val strings = LocalDeskStrings.current
     val update = vm.preferences::update
-    Dialog(onDismissRequest = { if (section.isNotEmpty()) section = "" else close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    fun handleSettingsBack() {
+        when (DeskBackNavigation.resolveSettingsBack(section, settingsQuery)) {
+            DeskBackNavigation.SettingsBackAction.PopSection -> section = ""
+            DeskBackNavigation.SettingsBackAction.ClearQuery -> settingsQuery = ""
+            DeskBackNavigation.SettingsBackAction.CloseSettings -> close()
+        }
+    }
+    Dialog(onDismissRequest = ::handleSettingsBack, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = Background) {
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
             val compactSet = maxWidth > maxHeight && maxHeight < 480.dp
@@ -2045,9 +2249,7 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = if (compactSet) 2.dp else 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PlayerButton(Glyph.Back, if (section.isNotEmpty()) "返回设置" else "关闭设置", Ink) {
-                        if (section.isNotEmpty()) section = "" else close()
-                    }
+                    PlayerButton(Glyph.Back, if (section.isNotEmpty()) "返回设置" else "关闭设置", Ink, onClick = ::handleSettingsBack)
                     AnimatedContent(
                         targetState = section,
                         modifier = Modifier.weight(1f),
@@ -2085,7 +2287,6 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                         }
                     }
                 }
-                var settingsQuery by rememberSaveable { mutableStateOf("") }
                 AnimatedContent(
                     targetState = section,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -2292,6 +2493,11 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                                         color = Muted, fontSize = 13.sp)
                                 }
                                 SettingsGroup("离线下载") {
+                                    SettingsSwitch("离线模式", options.offlineMode) { value ->
+                                        vm.setManualOfflineMode(value)
+                                    }
+                                    Text("开启后不再请求网络，仅播放已下载的离线歌曲和本机音频。",
+                                        color = Muted, fontSize = 13.sp)
                                     SettingsSwitch("智能下载", options.smartDownloads, change = vm::setSmartDownloads)
                                     Text("在不计流量的网络上，根据最近播放自动下载。每次最多 8 首，最多保留 ${SmartDownloads.MAX_TRACKS} 首自动下载歌曲。",
                                         color = Muted, fontSize = 13.sp)
@@ -2556,8 +2762,8 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                                     ) { uri ->
                                         if (uri != null) backupScope.launch {
                                             runCatching { backupMgr.exportToUri(uri) }
-                                                .onSuccess { android.widget.Toast.makeText(context, "配置与歌词备份成功", android.widget.Toast.LENGTH_SHORT).show() }
-                                                .onFailure { android.widget.Toast.makeText(context, "备份失败: ${it.message}", android.widget.Toast.LENGTH_SHORT).show() }
+                                                .onSuccess { android.widget.Toast.makeText(context, strings("配置与歌词备份成功"), android.widget.Toast.LENGTH_SHORT).show() }
+                                                .onFailure { android.widget.Toast.makeText(context, strings("备份失败: ${it.message}"), android.widget.Toast.LENGTH_SHORT).show() }
                                         }
                                     }
                                     val importBackupLauncher = rememberLauncherForActivityResult(
@@ -2565,8 +2771,8 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                                     ) { uri ->
                                         if (uri != null) backupScope.launch {
                                             runCatching { backupMgr.importFromUri(uri) }
-                                                .onSuccess { msg -> android.widget.Toast.makeText(context, "$msg (重启生效)", android.widget.Toast.LENGTH_LONG).show() }
-                                                .onFailure { android.widget.Toast.makeText(context, "恢复失败: ${it.message}", android.widget.Toast.LENGTH_SHORT).show() }
+                                                .onSuccess { msg -> android.widget.Toast.makeText(context, "${strings(msg)} (${strings("重启生效")})", android.widget.Toast.LENGTH_LONG).show() }
+                                                .onFailure { android.widget.Toast.makeText(context, strings("恢复失败: ${it.message}"), android.widget.Toast.LENGTH_SHORT).show() }
                                         }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2580,7 +2786,7 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                                     TextButton(onClick = {
                                         backupScope.launch {
                                             val f = backupMgr.writeAutoBackup()
-                                            android.widget.Toast.makeText(context, "已写入本地备份：${f.name}", android.widget.Toast.LENGTH_SHORT).show()
+                                            android.widget.Toast.makeText(context, strings("已写入本地备份：${f.name}"), android.widget.Toast.LENGTH_SHORT).show()
                                         }
                                     }) { Text("立即写入应用内自动备份快照") }
                                 }
@@ -2605,9 +2811,9 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                                                 runCatching { updater.checkForUpdates(options.includeBetaUpdates) }
                                                     .onSuccess { info ->
                                                         if (info != null) foundUpdate = info
-                                                        else android.widget.Toast.makeText(context, "当前已是最新版本 (${updater.currentVersion()})", android.widget.Toast.LENGTH_SHORT).show()
+                                                        else android.widget.Toast.makeText(context, strings("当前已是最新版本 (${updater.currentVersion()})"), android.widget.Toast.LENGTH_SHORT).show()
                                                     }
-                                                    .onFailure { android.widget.Toast.makeText(context, it.message ?: "检查更新失败", android.widget.Toast.LENGTH_SHORT).show() }
+                                                    .onFailure { android.widget.Toast.makeText(context, strings(it.message ?: "检查更新失败"), android.widget.Toast.LENGTH_SHORT).show() }
                                                 updateChecking = false
                                             }
                                         },
@@ -2619,7 +2825,7 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                                             title = { Text("发现新版本 ${info.versionTag}" + if (info.isPrerelease) " (Preview)" else "") },
                                             text = {
                                                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    RawText(info.changelog.ifBlank { "包含新功能与问题修复。" }, fontSize = 13.sp)
+                                                    RawText(info.changelog.ifBlank { strings("包含新功能与问题修复。") }, fontSize = 13.sp)
                                                 }
                                             },
                                             dismissButton = {
@@ -2635,7 +2841,7 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                                                             updateInstalling = true
                                                             updateScope.launch {
                                                                 runCatching { updater.downloadAndInstall(apk) }
-                                                                    .onFailure { android.widget.Toast.makeText(context, it.message ?: "下载失败", android.widget.Toast.LENGTH_SHORT).show() }
+                                                                    .onFailure { android.widget.Toast.makeText(context, strings(it.message ?: "下载失败"), android.widget.Toast.LENGTH_SHORT).show() }
                                                                 updateInstalling = false
                                                                 foundUpdate = null
                                                             }
@@ -2801,9 +3007,18 @@ private fun SettingsSwitch(label: String, checked: Boolean, enabled: Boolean = t
     }
 }
 
+internal data class OfflineUiContext(
+    val isOffline: Boolean = false,
+    val downloadedIds: Set<String> = emptySet(),
+    val resolveCover: (String, String) -> String = { _, url -> url },
+)
+
+internal val LocalOfflineUi = staticCompositionLocalOf { OfflineUiContext() }
+
 @Composable
 private fun Cover(track: Track, modifier: Modifier, corner: Int = 6) {
-    AsyncImage(track.artwork, "${track.title} 封面", modifier.clip(RoundedCornerShape(corner.dp)).background(Panel), contentScale = ContentScale.Crop)
+    val coverModel = LocalOfflineUi.current.resolveCover(track.id, track.artwork)
+    AsyncImage(coverModel, "${track.title} 封面", modifier.clip(RoundedCornerShape(corner.dp)).background(Panel), contentScale = ContentScale.Crop)
 }
 
 internal val LocalTrackQuickAction = staticCompositionLocalOf<((Track, String, Int?) -> Unit)?> { null }
@@ -2814,6 +3029,10 @@ internal fun TrackRow(track: Track, selected: Boolean, enabled: Boolean, queueIn
     val colors = MaterialTheme.colorScheme
     val ctxMenu = LocalContextMenu.current
     val quickAction = LocalTrackQuickAction.current
+    val offlineUi = LocalOfflineUi.current
+    val isDownloaded = track.id in offlineUi.downloadedIds
+    val isPlayableOffline = isDownloaded || track.id.startsWith("local:")
+    val dimmed = offlineUi.isOffline && !isPlayableOffline
     val haptics = LocalHapticFeedback.current
     var dragX by remember(track.id, queueIndex) { mutableFloatStateOf(0f) }
     val showNextHint = dragX > 36f
@@ -2836,7 +3055,10 @@ internal fun TrackRow(track: Track, selected: Boolean, enabled: Boolean, queueIn
             }
         }
         Row(Modifier.fillMaxWidth()
-            .graphicsLayer { translationX = dragX * 0.55f }
+            .graphicsLayer {
+                translationX = dragX * 0.55f
+                alpha = if (dimmed) 0.45f else 1f
+            }
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) colors.primaryContainer else colors.surface.copy(alpha = .50f))
             .pointerInput(track.id, queueIndex, enabled) {
@@ -2870,6 +3092,21 @@ internal fun TrackRow(track: Track, selected: Boolean, enabled: Boolean, queueIn
             Column(Modifier.weight(1f).padding(start = 14.dp)) {
                 RawText(track.title, color = if (selected) Accent else Ink, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                 RawText(track.artist, color = colors.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (isDownloaded) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.secondaryContainer.copy(alpha = 0.85f),
+                    modifier = Modifier.padding(start = 8.dp),
+                ) {
+                    Text(
+                        "已离线",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
             }
         }
     }
@@ -3607,7 +3844,7 @@ private fun LyricsPage(
                         val (name, details) = candidate.labelParts(strings::invoke)
                         val variantTag = candidate.key.substringAfter(':', "").takeIf { it.isNotBlank() && candidates.size > 1 }
                             ?.let { " #$it" }.orEmpty()
-                        val pinTag = if (candidate.pinned) " · 已固定" else ""
+                        val pinTag = if (candidate.pinned) " · ${strings("已固定")}" else ""
                         LyricSourceRow("$name$variantTag", state.selectedSource == candidate.key, "$details$pinTag") {
                             if (vm.chooseSource(candidate.key)) { vm.usePhoneLyrics(); sourcesOpen = false } else selectionError = true
                         }
@@ -3627,13 +3864,13 @@ private fun LyricsPage(
                             TextButton(onClick = {
                                 lrcScope.launch {
                                     val ok = vm.voteLimusicLyric(activeKey, "up")
-                                    android.widget.Toast.makeText(context, if (ok) "已好评当前 Limusic 歌词" else "提交失败", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(context, strings(if (ok) "已好评当前 Limusic 歌词" else "提交失败"), android.widget.Toast.LENGTH_SHORT).show()
                                 }
                             }) { Text("👍 好评歌词") }
                             TextButton(onClick = {
                                 lrcScope.launch {
                                     val ok = vm.reportLimusicLyric(activeKey, "timing_or_text_error")
-                                    android.widget.Toast.makeText(context, if (ok) "已反馈歌词问题" else "提交失败", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(context, strings(if (ok) "已反馈歌词问题" else "提交失败"), android.widget.Toast.LENGTH_SHORT).show()
                                 }
                             }) { Text("👎 纠错反馈") }
                         }
@@ -3716,7 +3953,7 @@ private fun LyricsPage(
                 color = colors.surface,
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RawText("歌词时间轴打轴编辑器 · ${track.title}", fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    RawText("${strings("歌词时间轴打轴编辑器")} · ${track.title}", fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = editorTab == 0, onClick = {
                             if (editorTab == 1) {
@@ -3813,8 +4050,8 @@ private fun LyricsPage(
                     items(translatorDiagnostics.reversed()) { entry ->
                         val color = if (entry.ok) colors.primary else MaterialTheme.colorScheme.error
                         Column {
-                            RawText("${entry.stage} · ${if (entry.ok) "正常" else "异常"}", fontWeight = FontWeight.SemiBold, color = color, fontSize = 13.sp)
-                            RawText(entry.detail, color = Muted, fontSize = 12.sp)
+                            RawText("${entry.stage} · ${strings(if (entry.ok) "正常" else "异常")}", fontWeight = FontWeight.SemiBold, color = color, fontSize = 13.sp)
+                            RawText(strings(entry.detail), color = Muted, fontSize = 12.sp)
                         }
                     }
                 }
@@ -4012,6 +4249,7 @@ private fun TheaterModeOverlay(
     val strings = LocalDeskStrings.current
     val options by vm.preferences.state.collectAsStateWithLifecycle()
     val track = state.current ?: return
+    BackHandler(enabled = true) { onClose() }
     var vinylStyle by remember { mutableStateOf(true) }
     var orientationLock by remember { mutableStateOf<Int?>(null) }
     var controlsVisible by remember { mutableStateOf(true) }

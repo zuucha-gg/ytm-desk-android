@@ -97,7 +97,7 @@ object RichLyricsParser {
             for (i in 0 until paragraph.childNodes.length) visit(paragraph.childNodes.item(i))
             LyricLine(begin, text.toString().trim(), words.sortedBy { it.start }, end, translation, romanization, voice = voice, background = isBackground)
         }
-        return Lyrics(source, lines.sortedBy { it.start }, true)
+        return Lyrics(source, LrcParser.cleanLines(lines.sortedBy { it.start }, synced = true), true)
     }
     private fun qrc(raw: String, source: String): Lyrics {
         val content = if (raw.contains("LyricContent=")) {
@@ -116,6 +116,6 @@ object RichLyricsParser {
             }.toList()
             LyricLine(start, if (words.isNotEmpty()) words.joinToString("") { it.text } else body, words, end)
         }.toList()
-        return Lyrics(source, lines.sortedBy { it.start }, true)
+        return Lyrics(source, LrcParser.cleanLines(lines.sortedBy { it.start }, synced = true), true)
     }
 }

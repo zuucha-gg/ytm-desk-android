@@ -112,12 +112,23 @@ class PlaybackService : MediaLibraryService() {
                     }
                     cached ?: try {
                         val started = System.nanoTime()
-                        runBlocking { withTimeout(25_000) { gateway.stream(id, allowBoundedRange = true) } }.also { stream ->
+                        val adaptiveQuality = app.ytmdesk.android.core.NetworkQualityTracker.selectAdaptiveStreamQuality(
+                            com.metrolist.innertubex.extraction.AudioQuality.AUTO,
+                            desk.networkQuality.value,
+                        )
+                        runBlocking {
+                            withTimeout(25_000) {
+                                gateway.stream(id, allowBoundedRange = true, audioQuality = adaptiveQuality)
+                            }
+                        }.also { stream ->
+                            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+                            desk.reportNetworkSuccess(elapsedMs)
                             synchronized(streams) { streams[id] = android.os.SystemClock.elapsedRealtime() to stream }
                             Diagnostics.record("playback.resolve.ok", operation = if (stream.requireBoundedRange) "bounded_range" else "direct",
-                                elapsedMs = (System.nanoTime() - started) / 1_000_000)
+                                elapsedMs = elapsedMs)
                         }
                     } catch (e: Exception) {
+                        if (!desk.isOfflineNow()) desk.reportNetworkFailure()
                         Diagnostics.record(if (e is TimeoutCancellationException) "playback.resolve.timeout" else "playback.resolve.failed",
                             e, includeNetwork = true)
                         throw StreamResolutionException(e)
@@ -125,9 +136,10 @@ class PlaybackService : MediaLibraryService() {
                 },
                 resolved = { desk.resolvedAudio.value = it },
                 onLiveDetected = { id, hlsUrl -> liveHlsUrls[id] = hlsUrl },
+                isOffline = { desk.isOfflineNow() },
             )
         }
-        val loadPolicy = object : DefaultLoadErrorHandlingPolicy(2) {
+        val loadPolicy = object : DefaultLoadErrorHandlingPolicy(3) {
             override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                 val error = info.exception
                 val causes = generateSequence<Throwable>(error) { it.cause }
@@ -135,9 +147,11 @@ class PlaybackService : MediaLibraryService() {
                     error is HttpDataSource.InvalidResponseCodeException && error.responseCode in setOf(401, 403, 404, 410))
                     return C.TIME_UNSET
                 if (causes.any { it is StreamResolutionException }) {
-                    val temporary = causes.any { it is TimeoutCancellationException || it is java.net.SocketException ||
-                        it is java.net.SocketTimeoutException || it is java.net.UnknownHostException }
-                    return if (temporary && info.errorCount == 1) 750L else C.TIME_UNSET
+                    val temporary = app.ytmdesk.android.core.NetworkQualityTracker.isTransientNetworkError(error)
+                    return if (temporary && info.errorCount <= 2) 650L * info.errorCount else C.TIME_UNSET
+                }
+                if (app.ytmdesk.android.core.NetworkQualityTracker.isTransientNetworkError(error) && info.errorCount <= 2) {
+                    return 650L * info.errorCount
                 }
                 return super.getRetryDelayMsFor(info)
             }
@@ -218,8 +232,8 @@ class PlaybackService : MediaLibraryService() {
                 )
         }
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 30_000, 1_500, 2_500)
-            .setTargetBufferBytes(4 * 1024 * 1024)
+            .setBufferDurationsMs(20_000, 50_000, 1_500, 3_500)
+            .setTargetBufferBytes(6 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val player = ExoPlayer.Builder(this, renderers)
@@ -488,6 +502,7 @@ class PlaybackService : MediaLibraryService() {
                 val isEnded = player.playbackState == Player.STATE_ENDED
                 if (item.mediaId.startsWith("local:") || !desk.preferences.state.value.autoplaySimilar ||
                     !player.playWhenReady || player.repeatMode == Player.REPEAT_MODE_ONE) return
+                if (desk.isOfflineNow() || (desk.isWeakNetworkNow() && !isEnded)) return
                 // Support both radio-tagged queues AND regular playlists/albums when near the end of the queue!
                 val remaining = player.mediaItemCount - 1 - player.currentMediaItemIndex
                 val threshold = if (item.radio != null) 3 else 1
@@ -591,8 +606,16 @@ class PlaybackService : MediaLibraryService() {
                 )
             }
 
+            private var hadReadyForCurrentTrack = false
+
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) {
+                if (playbackState == Player.STATE_READY) {
+                    hadReadyForCurrentTrack = true
+                    syncFloatingClock()
+                } else if (playbackState == Player.STATE_BUFFERING) {
+                    if (hadReadyForCurrentTrack && player.playWhenReady && player.currentPosition > 0L && !desk.isOfflineNow()) {
+                        desk.reportPlaybackRebuffer()
+                    }
                     syncFloatingClock()
                 }
             }
@@ -636,12 +659,51 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
 
+            private var offlineSkipping = false
+
+            private fun skipToOfflinePlayable(direction: Int): Boolean {
+                if (offlineSkipping) return false
+                val count = player.mediaItemCount
+                if (count <= 0) return false
+                val ids = (0 until count).map { player.getMediaItemAt(it).mediaId }
+                val nextIdx = OfflineQueueNavigator.findNextPlayableIndex(
+                    trackIds = ids,
+                    currentIndex = player.currentMediaItemIndex,
+                    direction = direction,
+                    repeatMode = player.repeatMode,
+                ) { id -> desk.isTrackPlayableOffline(id) }
+                if (nextIdx != null) {
+                    offlineSkipping = true
+                    try {
+                        player.seekToDefaultPosition(nextIdx)
+                        player.prepare()
+                        player.play()
+                    } finally {
+                        offlineSkipping = false
+                    }
+                    return true
+                }
+                player.pause()
+                desk.offlineToast.tryEmit("离线队列中没有可播放的已下载歌曲")
+                return false
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                hadReadyForCurrentTrack = false
                 playbackTransition.value++
                 refreshTimeline()
+                if (mediaItem != null && desk.isOfflineNow() && player.playWhenReady &&
+                    !desk.isTrackPlayableOffline(mediaItem.mediaId) && !offlineSkipping
+                ) {
+                    if (skipToOfflinePlayable(direction = 1)) return
+                }
                 if (desk.quality.value?.trackId != mediaItem?.mediaId) desk.quality.value = null
                 val nextId = mediaItem?.mediaId
                 val nextArtist = mediaItem?.mediaMetadata?.artist?.toString().orEmpty()
+                val nextArtwork = desk.resolveCoverUri(
+                    nextId.orEmpty(),
+                    mediaItem?.mediaMetadata?.artworkUri?.toString().orEmpty(),
+                )
                 val nextTitle = if (nextId != null) {
                     app.ytmdesk.android.catalog.OriginalTitleResolver.applyCachedTitle(
                         this@PlaybackService, nextId, mediaItem.mediaMetadata.title?.toString().orEmpty(), nextArtist,
@@ -653,7 +715,7 @@ class PlaybackService : MediaLibraryService() {
                         trackId = nextId,
                         title = nextTitle,
                         artist = nextArtist,
-                        artwork = mediaItem?.mediaMetadata?.artworkUri?.toString().orEmpty(),
+                        artwork = nextArtwork,
                         playing = player.isPlaying,
                         positionMs = player.currentPosition.coerceAtLeast(0L),
                         durationMs = player.duration.coerceAtLeast(0L),
@@ -669,7 +731,7 @@ class PlaybackService : MediaLibraryService() {
                     this@PlaybackService,
                     nextTitle,
                     nextArtist,
-                    mediaItem?.mediaMetadata?.artworkUri?.toString().orEmpty(),
+                    nextArtwork,
                     player.isPlaying,
                     trackId = mediaItem?.mediaId.orEmpty(),
                     positionMs = player.currentPosition.coerceAtLeast(0L),
@@ -692,18 +754,34 @@ class PlaybackService : MediaLibraryService() {
                     return
                 }
                 if (idx == C.INDEX_UNSET || !player.playWhenReady) return
-                // Auto-recover from expired 403 stream URLs or transient track errors so playback never stalls
+                if (desk.isOfflineNow()) {
+                    Diagnostics.record("playback.error.offline_skip", operation = cur.mediaId)
+                    skipToOfflinePlayable(direction = 1)
+                    return
+                }
+                if (app.ytmdesk.android.core.NetworkQualityTracker.isTransientNetworkError(error)) {
+                    desk.reportNetworkFailure()
+                }
+                // Auto-recover from expired 403 stream URLs or transient track errors with bounded backoff retries
                 if (lastErrorTrackId != cur.mediaId) {
                     lastErrorTrackId = cur.mediaId
                     sameTrackRetryCount = 0
                 }
-                if (!cur.mediaId.startsWith("local:") && sameTrackRetryCount < 1) {
+                if (!cur.mediaId.startsWith("local:") && sameTrackRetryCount < 2) {
                     sameTrackRetryCount++
-                    Diagnostics.record("playback.error.retry_resolve", operation = cur.mediaId)
-                    val refreshed = cur.buildUpon().setUri("ytmdesk://restore/${cur.mediaId}").build()
-                    player.replaceMediaItem(idx, refreshed)
-                    player.prepare()
-                    player.play()
+                    val attempt = sameTrackRetryCount
+                    val retryId = cur.mediaId
+                    Diagnostics.record("playback.error.retry_resolve", operation = "$retryId#$attempt")
+                    scope.launch {
+                        delay(650L * attempt)
+                        if (player.currentMediaItem?.mediaId != retryId || !player.playWhenReady) return@launch
+                        val currentIdx = player.currentMediaItemIndex
+                        if (currentIdx == C.INDEX_UNSET) return@launch
+                        val refreshed = cur.buildUpon().setUri("ytmdesk://restore/$retryId").build()
+                        player.replaceMediaItem(currentIdx, refreshed)
+                        player.prepare()
+                        player.play()
+                    }
                 } else if (consecutiveSkipCount < 3 && player.hasNextMediaItem()) {
                     consecutiveSkipCount++
                     sameTrackRetryCount = 0
@@ -1087,9 +1165,23 @@ class PlaybackService : MediaLibraryService() {
             }
             ACTION_WIDGET_NEXT -> {
                 val p = session?.player
+                val desk = application as DeskApplication
                 if (p?.isPlaying != true) ensureWidgetForeground(p?.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty())
                 if (p != null) {
-                    if (p.hasNextMediaItem()) {
+                    if (desk.isOfflineNow()) {
+                        val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
+                        val nextIdx = OfflineQueueNavigator.findNextPlayableIndex(
+                            ids, p.currentMediaItemIndex, 1, p.repeatMode,
+                        ) { desk.isTrackPlayableOffline(it) }
+                        if (nextIdx != null) {
+                            p.seekToDefaultPosition(nextIdx)
+                            p.prepare()
+                            p.play()
+                        } else {
+                            desk.offlineToast.tryEmit("离线队列中没有可播放的已下载歌曲")
+                            if (!p.isPlaying) stopForeground(STOP_FOREGROUND_DETACH)
+                        }
+                    } else if (p.hasNextMediaItem()) {
                         p.seekToNextMediaItem()
                         if (!p.isPlaying) p.play()
                     } else if (!p.isPlaying) {
@@ -1102,10 +1194,26 @@ class PlaybackService : MediaLibraryService() {
             }
             ACTION_WIDGET_PREV -> {
                 val p = session?.player
+                val desk = application as DeskApplication
                 if (p?.isPlaying != true) ensureWidgetForeground(p?.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty())
                 if (p != null) {
-                    p.seekToPreviousMediaItem()
-                    if (!p.isPlaying) p.play()
+                    if (desk.isOfflineNow()) {
+                        val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
+                        val prevIdx = OfflineQueueNavigator.findNextPlayableIndex(
+                            ids, p.currentMediaItemIndex, -1, p.repeatMode,
+                        ) { desk.isTrackPlayableOffline(it) }
+                        if (prevIdx != null) {
+                            p.seekToDefaultPosition(prevIdx)
+                            p.prepare()
+                            p.play()
+                        } else {
+                            desk.offlineToast.tryEmit("离线队列中没有可播放的已下载歌曲")
+                            if (!p.isPlaying) stopForeground(STOP_FOREGROUND_DETACH)
+                        }
+                    } else {
+                        p.seekToPreviousMediaItem()
+                        if (!p.isPlaying) p.play()
+                    }
                 } else {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                 }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -71,6 +72,8 @@ internal fun HomeSearchBar(
     suggestRich: (suspend (String) -> Pair<List<String>, List<RichSearchSuggestion>>)? = null,
     onPickTrack: (Track) -> Unit = {},
     onPickCollection: (MusicCollection) -> Unit = {},
+    onFocusChanged: (Boolean) -> Unit = {},
+    clearFocusNonce: Int = 0,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
@@ -83,11 +86,22 @@ internal fun HomeSearchBar(
     var richEntities by remember { mutableStateOf(emptyList<RichSearchSuggestion>()) }
     var voiceUnavailable by remember { mutableStateOf(false) }
     var hummingUnavailable by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        onDispose { onFocusChanged(false) }
+    }
     LaunchedEffect(autoFocusNonce) {
         if (autoFocusNonce > 0) {
             delay(120)
             runCatching { focusRequester.requestFocus() }
             keyboard?.show()
+        }
+    }
+    LaunchedEffect(clearFocusNonce) {
+        if (clearFocusNonce > 0) {
+            keyboard?.hide()
+            focus.clearFocus()
+            focused = false
+            onFocusChanged(false)
         }
     }
     val prefix = query.trim()
@@ -159,7 +173,10 @@ internal fun HomeSearchBar(
                           cursorBrush = SolidColor(colors.primary),
                           keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                           keyboardActions = KeyboardActions(onSearch = { runSearch() }),
-                          modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).onFocusChanged { focused = it.isFocused },
+                          modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).onFocusChanged {
+                              focused = it.isFocused
+                              onFocusChanged(it.isFocused)
+                          },
                       )
                       if (query.isEmpty()) {
                           Text(
@@ -209,7 +226,10 @@ internal fun HomeSearchBar(
           TextField(
               value = query,
               onValueChange = edit,
-              modifier = Modifier.weight(1f).focusRequester(focusRequester).onFocusChanged { focused = it.isFocused },
+              modifier = Modifier.weight(1f).focusRequester(focusRequester).onFocusChanged {
+                  focused = it.isFocused
+                  onFocusChanged(it.isFocused)
+              },
               placeholder = { Text(LocalDeskStrings.current("搜索歌曲、歌手或歌单")) },
               singleLine = true,
               shape = shape,

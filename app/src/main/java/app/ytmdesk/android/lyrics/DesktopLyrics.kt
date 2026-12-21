@@ -30,7 +30,12 @@ internal object DesktopLyrics {
                 row.words("translationWords"), row.words("romanizationWords"))
         }
         if (lines.isEmpty() && !instrumental) return null
-        return Lyrics(source, if (timed) lines.sortedBy { it.start } else lines, timed, instrumental)
+        val cleaned = if (timed && !instrumental) {
+            LrcParser.cleanLines(lines.sortedBy { it.start }, synced = true)
+        } else {
+            LrcParser.sanitizeJapaneseLines(lines)
+        }
+        return Lyrics(source, cleaned, timed, instrumental)
     }
 
     private fun JsonObject.timestamp(key: String): Long? = (get(key) as? JsonPrimitive)?.doubleOrNull

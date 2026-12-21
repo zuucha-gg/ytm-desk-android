@@ -241,11 +241,12 @@ internal fun TimedLyricList(
                         if (animateSweep) line.words else emptyList(), end, clock,
                         if (synced) inactive.copy(alpha = if (isBg) 0.55f else inactive.alpha) else colors.onSurface,
                         if (active && theme.look == ThemeLook.Terminal) colors.primary else colors.onSurface.copy(alpha = if (isBg) 0.78f else 1f), highlight)
-                    if (showRoman) (line.romanization?.takeIf(String::isNotBlank) ?: readings[i])?.let {
+                    val isInterlude = LrcParser.isInterlude(line.text)
+                    if (showRoman && !isInterlude) (line.romanization?.takeIf(String::isNotBlank) ?: readings[i])?.let {
                         SweepLyric(it, effRomanStyle, active, if (animateSweep && !line.romanization.isNullOrBlank()) line.romanizationWords else emptyList(), end, clock,
                             colors.onSurfaceVariant.copy(alpha = .82f), colors.secondary, highlight)
                     }
-                    if (showTranslation) line.translation?.takeIf(String::isNotBlank)?.let {
+                    if (showTranslation && !isInterlude) line.translation?.takeIf(String::isNotBlank)?.let {
                         SweepLyric(it, effTranslationStyle, active, if (animateSweep) line.translationWords else emptyList(), end, clock,
                             colors.onSurfaceVariant, colors.onSurface, highlight)
                     }

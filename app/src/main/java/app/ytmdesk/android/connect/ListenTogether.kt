@@ -1,6 +1,7 @@
 package app.ytmdesk.android.connect
 
 import android.os.SystemClock
+import app.ytmdesk.android.core.readLimited
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.Json
@@ -194,7 +195,7 @@ object ListenTogetherProtocol {
             }
         }
         if (compressed && payload.isNotEmpty()) {
-            payload = GZIPInputStream(payload.inputStream()).use { it.readBytes() }
+            payload = GZIPInputStream(payload.inputStream()).use { it.readLimited(4 * 1024 * 1024) }
         }
         return type to payload
     }
@@ -345,7 +346,8 @@ class ListenTogetherController(private val scope: CoroutineScope) {
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
-    private var socket: WebSocket? = null
+    @Volatile private var socket: WebSocket? = null
+    private val connectionGeneration = AtomicLong(0L)
     private var pingJob: Job? = null
     private var reconnectJob: Job? = null
     private val pingSeq = AtomicLong(0L)
@@ -357,9 +359,9 @@ class ListenTogetherController(private val scope: CoroutineScope) {
     @Volatile private var manualClose = false
     @Volatile private var reconnectAttempts = 0
     @Volatile private var lastServerActivityAt = 0L
-    private var pendingCreate: Boolean = false
-    private var pendingJoinRoom: String? = null
-    private var pendingReconnectToken: String? = null
+    @Volatile private var pendingCreate: Boolean = false
+    @Volatile private var pendingJoinRoom: String? = null
+    @Volatile private var pendingReconnectToken: String? = null
     private val reconnectDelaysMs = longArrayOf(1000L, 2000L, 3000L, 5000L, 7000L, 10000L, 12000L, 15000L, 15000L, 15000L)
 
     fun createRoom(username: String, customServer: String? = null) {
@@ -511,6 +513,7 @@ class ListenTogetherController(private val scope: CoroutineScope) {
     }
 
     private fun closeSocketOnly() {
+        connectionGeneration.incrementAndGet()
         pingJob?.cancel()
         pingJob = null
         val prev = socket
@@ -575,42 +578,47 @@ class ListenTogetherController(private val scope: CoroutineScope) {
                 error = "",
             )
         }
+        val gen = connectionGeneration.incrementAndGet()
         val req = Request.Builder().url(url).build()
         val ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (socket !== webSocket) return
+                if (connectionGeneration.get() != gen) {
+                    webSocket.close(1000, "Stale")
+                    return
+                }
+                socket = webSocket
                 lastServerActivityAt = System.currentTimeMillis()
                 mutable.update { it.copy(connecting = false, connected = true) }
                 startPing(webSocket)
+                val reconnectToken = pendingReconnectToken
+                val joinCode = pendingJoinRoom
                 when {
-                    pendingReconnectToken != null -> {
-                        val token = pendingReconnectToken!!
+                    reconnectToken != null -> {
                         pendingReconnectToken = null
-                        sendRaw("reconnect", ListenTogetherProtocol.Writer().apply { string(1, token) }.toByteArray())
+                        sendRaw("reconnect", ListenTogetherProtocol.Writer().apply { string(1, reconnectToken) }.toByteArray())
                     }
                     pendingCreate -> {
                         pendingCreate = false
                         sendRaw("create_room", ListenTogetherProtocol.Writer().apply { string(1, localUsername) }.toByteArray())
                     }
-                    pendingJoinRoom != null -> {
-                        val code = pendingJoinRoom!!
+                    joinCode != null -> {
                         pendingJoinRoom = null
-                        sendRaw("join_room", ListenTogetherProtocol.Writer().apply { string(1, code); string(2, localUsername) }.toByteArray())
+                        sendRaw("join_room", ListenTogetherProtocol.Writer().apply { string(1, joinCode); string(2, localUsername) }.toByteArray())
                     }
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                if (socket !== webSocket) return
+                if (connectionGeneration.get() != gen) return
                 lastServerActivityAt = System.currentTimeMillis()
                 handleMessage(bytes.toByteArray())
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (socket !== webSocket) return
+                if (connectionGeneration.get() != gen) return
                 pingJob?.cancel()
                 pingJob = null
-                socket = null
+                if (socket === webSocket) socket = null
                 if (!manualClose && sessionToken.isNotBlank() && mutable.value.role != LtRole.NONE) {
                     scheduleReconnect("与共同收听服务器的连接已断开")
                 } else {
@@ -619,10 +627,10 @@ class ListenTogetherController(private val scope: CoroutineScope) {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (socket !== webSocket) return
+                if (connectionGeneration.get() != gen) return
                 pingJob?.cancel()
                 pingJob = null
-                socket = null
+                if (socket === webSocket) socket = null
                 if (!manualClose && sessionToken.isNotBlank() && mutable.value.role != LtRole.NONE) {
                     scheduleReconnect(t.message ?: "网络连接中断")
                 } else {
@@ -630,7 +638,11 @@ class ListenTogetherController(private val scope: CoroutineScope) {
                 }
             }
         })
-        socket = ws
+        if (connectionGeneration.get() == gen) {
+            socket = ws
+        } else {
+            ws.close(1000, "Stale")
+        }
     }
 
     private fun startPing(boundSocket: WebSocket) {
@@ -658,6 +670,7 @@ class ListenTogetherController(private val scope: CoroutineScope) {
     }
 
     private fun closeInternal(clearError: Boolean, errorMsg: String = "") {
+        connectionGeneration.incrementAndGet()
         reconnectJob?.cancel()
         reconnectJob = null
         pingJob?.cancel()

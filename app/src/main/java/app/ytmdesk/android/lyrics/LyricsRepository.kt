@@ -145,12 +145,42 @@ class LyricsRepository(context: Context) {
             }
         }
     }
+    suspend fun hasLocalLyrics(id: String): Boolean = withContext(Dispatchers.IO) {
+        if (!safeStorageId.matches(id)) return@withContext false
+        if (local(id).isFile) return@withContext true
+        val isYouTube = id.matches(Regex("[A-Za-z0-9_-]{11}"))
+        if (isYouTube) {
+            val hasDesktop = File(desktopFolder, id).listFiles().orEmpty()
+                .any { it.name.matches(Regex("[a-f0-9]{64}\\.json")) && it.length() in 1..6_000_000 }
+            if (hasDesktop || bundled.forTrack(id).isNotEmpty()) return@withContext true
+        }
+        false
+    }
+
+    suspend fun prefetchForOffline(track: Track, gateway: YouTubeGateway): Boolean = withContext(Dispatchers.IO) {
+        if (!safeStorageId.matches(track.id)) return@withContext false
+        if (hasLocalLyrics(track.id)) return@withContext true
+        runCatching {
+            withTimeoutOrNull(10_000L) {
+                discover(track, gateway, duration = 0, saveResult = true, offlineOnly = false) { _, _ -> }
+            }
+            hasLocalLyrics(track.id)
+        }.getOrDefault(false)
+    }
+
     suspend fun discover(track: Track, gateway: YouTubeGateway, duration: Int, saveResult: Boolean = true,
         awaitDuration: (suspend (Long) -> Int?)? = null,
+        offlineOnly: Boolean = false,
         update: suspend (List<LyricsCandidate>, Map<String, String>) -> Unit) = withContext(Dispatchers.IO) {
         val candidates = linkedMapOf<String, LyricsCandidate>()
         val pausedSources = disabled.value
-        val statuses = online.associateWith { if (it in pausedSources) "已关闭自动查询" else "查询中" }.toMutableMap()
+        val statuses = online.associateWith {
+            when {
+                offlineOnly -> "离线模式"
+                it in pausedSources -> "已关闭自动查询"
+                else -> "查询中"
+            }
+        }.toMutableMap()
         val lock = Mutex()
         suspend fun publish(name: String? = null, rows: List<LyricsCandidate> = emptyList(), status: String? = null) {
             lock.withLock {
@@ -195,6 +225,7 @@ class LyricsRepository(context: Context) {
         }
         val desktop = (synced + offline).distinctBy { it.lyrics }
         publish(rows = listOfNotNull(cached?.takeIf { it.pinned || it.service !in pausedSources }) + desktop)
+        if (offlineOnly) return@withContext
         coroutineScope {
             val corrected = CompletableDeferred<JsonObject?>()
             suspend fun runSource(name: String, block: suspend () -> List<LyricsCandidate>) {

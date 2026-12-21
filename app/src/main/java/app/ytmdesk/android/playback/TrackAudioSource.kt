@@ -36,6 +36,7 @@ internal class TrackAudioSource(
     private val resolve: (String, Boolean) -> ExtractedStream,
     private val resolved: (String?) -> Unit = {},
     private val onLiveDetected: (String, String) -> Unit = { _, _ -> },
+    private val isOffline: () -> Boolean = { false },
 ) : DataSource {
     private var activeDelegate: DataSource? = null
     private var request: DataSpec? = null
@@ -58,7 +59,7 @@ internal class TrackAudioSource(
             activeDelegate = fileSource
             return fileSource.open(dataSpec.withUri(uri))
         }
-        val file = if (dataSpec.uri.host in setOf("offline", "restore")) offline(id) else null
+        val file = offline(id)
         if (file != null) {
             resolved(id)
             activeDelegate = fileSource
@@ -88,6 +89,10 @@ internal class TrackAudioSource(
                     runCatching { cacheSource.close() }
                 }
             }
+        }
+
+        if (isOffline()) {
+            throw StreamResolutionException(IOException("Offline mode"))
         }
 
         val selected = resolve(id, false)

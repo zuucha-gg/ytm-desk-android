@@ -117,4 +117,18 @@ class ConnectAndListenTogetherTest {
         val roundtrip = String(decCipher.doFinal(packet.copyOfRange(12, packet.size)))
         assertEquals("""{"action":"status","time":123456}""", roundtrip)
     }
+
+    @Test(expected = java.io.IOException::class)
+    fun `gzip envelope rejects oversized decompressed payload`() {
+        val oversized = ByteArray(4 * 1024 * 1024 + 64) { 0x41 }
+        val gz = ByteArrayOutputStream().apply {
+            GZIPOutputStream(this).use { it.write(oversized) }
+        }.toByteArray()
+        val env = ListenTogetherProtocol.Writer().apply {
+            string(1, "sync_state")
+            bytes(2, gz)
+            bool(3, true)
+        }.toByteArray()
+        ListenTogetherProtocol.decodeEnvelope(env)
+    }
 }
