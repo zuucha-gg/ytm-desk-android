@@ -20,7 +20,7 @@ class LyricsRepository(context: Context) {
     private val bundled = BundledLyrics(context.assets)
     val sources = LyricsSources(context)
     private val preferences = context.getSharedPreferences("lyric-sources", Context.MODE_PRIVATE)
-    private val defaults = listOf("电脑缓存", "Better Lyrics", "Unison", "Limusic", "LyricsPlus", "Boidu", "YouTube 字幕", "LRCLIB", "YouTube Music", "本地歌词")
+    private val defaults = listOf("电脑缓存", "Better Lyrics", "AMLL TTML", "Unison", "Limusic", "酷狗 KRC", "LyricsPlus", "Boidu", "YouTube 字幕", "LRCLIB", "YouTube Music", "本地歌词")
     private val online = defaults.filterNot { it == "电脑缓存" || it == "本地歌词" }.toSet()
     private val order = MutableStateFlow(
         (preferences.getString("order", "").orEmpty().split('\n').filter { it in defaults } + defaults).distinct()
@@ -270,6 +270,8 @@ class LyricsRepository(context: Context) {
                 if (!isYouTube) { publish("Limusic", status = "仅在线曲目可用"); return@launch }
                 runSource("Limusic") { listOfNotNull(sources.limusic(track)) }
             }
+            launch { runSource("AMLL TTML") { listOfNotNull(sources.amllTtml(track)) } }
+            launch { runSource("酷狗 KRC") { listOfNotNull(sources.kugouKrc(track, duration)) } }
             launch { runSource("LyricsPlus") { listOfNotNull(sources.lyricsPlus(track, duration)) } }
             launch { runSource("Boidu") { listOfNotNull(sources.boidu(track, duration)) } }
             launch {
@@ -391,8 +393,10 @@ class LyricsRepository(context: Context) {
     private fun priority(key: String) = when {
         key.startsWith("pc-cache:") -> -1
         key.startsWith("golyrics:") || key == "better:public" -> 0
+        key.startsWith("amll:") -> 0
         key.startsWith("unison:") -> 1
         key.startsWith("limusic:") -> 1
+        key.startsWith("kugou-krc:") -> 2
         key.startsWith("lyricsplus:") -> 2
         key.startsWith("binimum:") -> 2
         key.startsWith("qq:") -> 3

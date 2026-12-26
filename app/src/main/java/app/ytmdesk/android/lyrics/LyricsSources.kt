@@ -14,11 +14,14 @@ import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
 data class LyricsCandidate(val key: String, val raw: String, val lyrics: Lyrics, val pinned: Boolean = false) {
     val service get() = when (key.substringBefore(':')) {
         "better", "qq", "kugou", "golyrics", "binimum", "musixmatch" -> "Better Lyrics"
+        "amll" -> "AMLL TTML"
+        "kugou-krc" -> "酷狗 KRC"
         "unison" -> "Unison"
         "limusic" -> "Limusic"
         "lyricsplus" -> "LyricsPlus"
@@ -55,7 +58,11 @@ internal data class ManualLyricResults(val entries: List<ManualLyric>, val unava
 
 /** Service names are shared with desktop; provider transport formats stay private to this adapter. */
 class LyricsSources(context: Context) {
+    private val appContext = context.applicationContext
     private val secrets = SessionStore(context)
+    private val amllLock = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var amllIndex: List<AmllIndexEntry>? = null
+    @Volatile private var amllIndexLoadedAt = 0L
     private val http = HttpClient(OkHttp) {
         engine { config { proxySelector(app.ytmdesk.android.core.ProxyConfig.selector) } }
         install(HttpTimeout) { requestTimeoutMillis = 25_000; connectTimeoutMillis = 10_000 }
@@ -391,6 +398,138 @@ class LyricsSources(context: Context) {
         return candidate("boidu:primary", payload, "Boidu")
     }
 
+    internal suspend fun amllTtml(track: Track): LyricsCandidate? {
+        val entries = loadAmllIndex() ?: return null
+        val matched = matchAmllEntry(entries, track.title, track.artist) ?: return null
+        val encodedFile = matched.rawLyricFile.split('/').joinToString("/") { part ->
+            java.net.URLEncoder.encode(part, "UTF-8").replace("+", "%20")
+        }
+        val urls = listOf(
+            "https://cdn.jsdelivr.net/gh/Steve-xmh/amll-ttml-db@main/raw-lyrics/$encodedFile",
+            "https://raw.githubusercontent.com/Steve-xmh/amll-ttml-db/main/raw-lyrics/$encodedFile",
+        )
+        for (url in urls) {
+            val raw = runCatching {
+                val resp = http.get(url) { timeout { requestTimeoutMillis = 10_000 } }
+                if (resp.status.value == 200) resp.bodyAsText().takeIf { it.length <= 2_000_000 } else null
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            if (!raw.isNullOrBlank()) {
+                return candidate("amll:${matched.rawLyricFile}", raw, "AMLL TTML")
+            }
+        }
+        return null
+    }
+
+    private suspend fun loadAmllIndex(): List<AmllIndexEntry>? {
+        val now = System.currentTimeMillis()
+        val ttlMs = 24L * 60 * 60 * 1000
+        amllIndex?.takeIf { now - amllIndexLoadedAt < ttlMs }?.let { return it }
+        return amllLock.withLock {
+            amllIndex?.takeIf { System.currentTimeMillis() - amllIndexLoadedAt < ttlMs }?.let { return@withLock it }
+            val cacheFile = java.io.File(appContext.cacheDir, "amll-ttml-index.jsonl")
+            if (cacheFile.isFile && cacheFile.length() > 0L && System.currentTimeMillis() - cacheFile.lastModified() < ttlMs) {
+                val parsed = withContext(Dispatchers.IO) {
+                    runCatching { parseAmllIndex(cacheFile.readText(Charsets.UTF_8)) }.getOrNull()
+                }
+                if (!parsed.isNullOrEmpty()) {
+                    amllIndex = parsed
+                    amllIndexLoadedAt = cacheFile.lastModified()
+                    return@withLock parsed
+                }
+            }
+            val urls = listOf(
+                "https://cdn.jsdelivr.net/gh/Steve-xmh/amll-ttml-db@main/metadata/raw-lyrics-index.jsonl",
+                "https://raw.githubusercontent.com/Steve-xmh/amll-ttml-db/main/metadata/raw-lyrics-index.jsonl",
+            )
+            for (url in urls) {
+                val text = runCatching {
+                    val resp = http.get(url) { timeout { requestTimeoutMillis = 15_000 } }
+                    if (resp.status.value == 200) resp.bodyAsText() else null
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                if (!text.isNullOrBlank()) {
+                    val parsed = parseAmllIndex(text)
+                    if (parsed.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                val tmp = java.io.File(appContext.cacheDir, "amll-ttml-index.jsonl.tmp")
+                                tmp.writeText(text, Charsets.UTF_8)
+                                if (cacheFile.exists()) cacheFile.delete()
+                                tmp.renameTo(cacheFile)
+                            }
+                        }
+                        amllIndex = parsed
+                        amllIndexLoadedAt = System.currentTimeMillis()
+                        return@withLock parsed
+                    }
+                }
+            }
+            // Fallback to stale disk cache if network fetch failed
+            if (cacheFile.isFile && cacheFile.length() > 0L) {
+                val stale = withContext(Dispatchers.IO) {
+                    runCatching { parseAmllIndex(cacheFile.readText(Charsets.UTF_8)) }.getOrNull()
+                }
+                if (!stale.isNullOrEmpty()) {
+                    amllIndex = stale
+                    amllIndexLoadedAt = System.currentTimeMillis()
+                    return@withLock stale
+                }
+            }
+            null
+        }
+    }
+
+    internal suspend fun kugouKrc(track: Track, duration: Int): LyricsCandidate? {
+        val title = lyricTitles(track.title).firstOrNull() ?: return null
+        val artist = cleanLyricArtist(track.artist)
+        val keyword = if (artist.isNotBlank()) "$title - $artist" else title
+        val searchResp = http.get("https://krcs.kugou.com/search") {
+            timeout { requestTimeoutMillis = 8_000 }
+            parameter("ver", "1")
+            parameter("man", "yes")
+            parameter("client", "mobi")
+            parameter("keyword", keyword)
+            if (duration > 0) parameter("duration", duration * 1000)
+        }
+        if (searchResp.status.value != 200) throw LyricSourceHttpException(searchResp.status.value)
+        val searchJson = runCatching { Json.parseToJsonElement(searchResp.bodyAsText()).jsonObject }.getOrNull() ?: return null
+        val candidates = (searchJson["candidates"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        if (candidates.isEmpty()) return null
+        val normTitle = normalizeMatchKey(title)
+        val normArtist = normalizeMatchKey(artist)
+        val best = candidates.maxByOrNull { row ->
+            val song = normalizeMatchKey(row["song"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            val singer = normalizeMatchKey(row["singer"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            val durMs = row["duration"]?.jsonPrimitive?.longOrNull ?: 0L
+            var score = 0
+            if (song == normTitle) score += 100 else if (song.contains(normTitle) || normTitle.contains(song)) score += 45
+            if (normArtist.isNotBlank()) {
+                if (singer == normArtist) score += 60 else if (singer.contains(normArtist) || normArtist.contains(singer)) score += 30
+            }
+            if (duration > 0 && durMs > 0L) {
+                val diffSec = kotlin.math.abs(durMs / 1000 - duration)
+                if (diffSec <= 2) score += 30 else if (diffSec <= 6) score += 10 else if (diffSec > 20) score -= 40
+            }
+            score + (row["score"]?.jsonPrimitive?.intOrNull ?: 0) / 10
+        } ?: return null
+        val id = best["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+        val accesskey = best["accesskey"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+        val dlResp = http.get("https://krcs.kugou.com/download") {
+            timeout { requestTimeoutMillis = 8_000 }
+            parameter("ver", "1")
+            parameter("client", "pc")
+            parameter("id", id)
+            parameter("accesskey", accesskey)
+            parameter("fmt", "krc")
+            parameter("charset", "utf8")
+        }
+        if (dlResp.status.value != 200) throw LyricSourceHttpException(dlResp.status.value)
+        val dlJson = runCatching { Json.parseToJsonElement(dlResp.bodyAsText()).jsonObject }.getOrNull() ?: return null
+        val b64 = dlJson["content"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+        val rawBytes = runCatching { java.util.Base64.getDecoder().decode(b64) }.getOrNull() ?: return null
+        val krcText = RichLyricsParser.decodeKrcBytes(rawBytes) ?: return null
+        return candidate("kugou-krc:$id", krcText, "酷狗 KRC")
+    }
+
     companion object {
         internal fun parsePublicBetter(raw: String): LyricsCandidate? {
             val json = Json.parseToJsonElement(raw) as? JsonObject ?: return null
@@ -430,4 +569,72 @@ class LyricsSources(context: Context) {
             }.getOrDefault(emptyList())
         }
     }
+}
+
+internal data class AmllIndexEntry(
+    val rawLyricFile: String,
+    val titles: List<String>,
+    val artists: List<String>,
+)
+
+internal fun normalizeMatchKey(text: String): String =
+    LrcParser.normalizeText(text)
+        .lowercase()
+        .replace(Regex("[\\s\\p{P}\\p{S}]+"), "")
+        .trim()
+
+internal fun parseAmllIndex(jsonl: String): List<AmllIndexEntry> {
+    val result = mutableListOf<AmllIndexEntry>()
+    for (line in jsonl.lineSequence()) {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty() || !trimmed.startsWith("{")) continue
+        val obj = runCatching { Json.parseToJsonElement(trimmed).jsonObject }.getOrNull() ?: continue
+        val rawFile = obj["rawLyricFile"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+        val metadata = obj["metadata"] as? JsonArray ?: continue
+        val titles = mutableListOf<String>()
+        val artists = mutableListOf<String>()
+        for (pair in metadata) {
+            val arr = pair as? JsonArray ?: continue
+            val key = arr.getOrNull(0)?.jsonPrimitive?.contentOrNull ?: continue
+            val vals = (arr.getOrNull(1) as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+            when (key) {
+                "musicName" -> titles += vals
+                "artists" -> artists += vals
+            }
+        }
+        if (titles.isNotEmpty()) {
+            result += AmllIndexEntry(rawFile, titles, artists)
+        }
+    }
+    return result
+}
+
+internal fun matchAmllEntry(entries: List<AmllIndexEntry>, title: String, artist: String): AmllIndexEntry? {
+    val candidateTitles = lyricTitles(title).map(::normalizeMatchKey).filter(String::isNotEmpty)
+    if (candidateTitles.isEmpty()) return null
+    val normArtist = normalizeMatchKey(cleanLyricArtist(artist))
+    var best: AmllIndexEntry? = null
+    var bestScore = 0
+    for (entry in entries) {
+        val entryTitles = entry.titles.map(::normalizeMatchKey).filter(String::isNotEmpty)
+        val titleScore = when {
+            entryTitles.any { it in candidateTitles } -> 100
+            entryTitles.any { et -> candidateTitles.any { ct -> et.length >= 3 && ct.length >= 3 && (et.contains(ct) || ct.contains(et)) } } -> 50
+            else -> 0
+        }
+        if (titleScore == 0) continue
+        val entryArtists = entry.artists.map(::normalizeMatchKey).filter(String::isNotEmpty)
+        val artistScore = when {
+            normArtist.isEmpty() -> 10
+            entryArtists.any { it == normArtist } -> 80
+            entryArtists.any { it.contains(normArtist) || normArtist.contains(it) } -> 45
+            else -> -30
+        }
+        val total = titleScore + artistScore
+        if (total > bestScore) {
+            bestScore = total
+            best = entry
+        }
+    }
+    return best.takeIf { bestScore >= 100 }
 }

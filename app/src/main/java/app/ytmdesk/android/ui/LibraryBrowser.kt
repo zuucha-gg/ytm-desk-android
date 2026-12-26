@@ -66,6 +66,7 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
             val base = page.takeIf { token != null }
             page = next.copy(tracks = (base?.tracks.orEmpty() + next.tracks).distinctBy { it.id },
                 collections = (base?.collections.orEmpty() + next.collections).distinctBy { it.key },
+                shelves = next.shelves.ifEmpty { base?.shelves.orEmpty() },
                 editable = next.editable || base?.editable == true,
                 playlistEntryIds = base?.playlistEntryIds.orEmpty() + next.playlistEntryIds,
                 continuation = next.continuation.takeUnless { it == token })
@@ -336,7 +337,12 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                     }
                     ArtistHeroCard(
                         item = hero,
+                        songCount = songs.size,
                         playEnabled = state.ready && allArtistTracks.isNotEmpty() && !shuffleRequested,
+                        onPlayAll = {
+                            val list = visibleSongs.ifEmpty { allArtistTracks }
+                            list.firstOrNull()?.let { vm.play(it, list) }
+                        },
                         onShuffle = {
                             if (allArtistTracks.isNotEmpty()) vm.playShuffledCollection(allArtistTracks)
                             else shuffleRequested = true
@@ -394,26 +400,6 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                     state.offlineNotice?.let { Text(it, Modifier.padding(top = 8.dp), color = colors.onSurfaceVariant) }
                 }
             }
-            if (collection?.isArtist == true && rows?.shelves?.isNotEmpty() == true) {
-                itemsIndexed(rows.shelves, key = { idx, sh -> "artist-shelf:$idx:${sh.title}" }) { _, shelf ->
-                    if (shelf.tracks.isNotEmpty() && shelf.collections.isEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            BrowseSectionTitle(shelf.title, compact = compact)
-                            shelf.tracks.take(10).forEach { song ->
-                                TrackRow(song, song.id == state.current?.id, state.ready) { vm.play(song, shelf.tracks) }
-                            }
-                        }
-                    } else {
-                        HomeRecommendationShelf(
-                            shelf = shelf,
-                            play = { track, list -> vm.play(track, list) },
-                            open = open,
-                            cardWidthDp = if (compact) 108 else 144,
-                            compact = compact,
-                        )
-                    }
-                }
-            }
             notice?.let { message -> item { Text(message, color = colors.primary) } }
             if (rows == null && !busy && (collection != null || vm.librarySignedIn)) item {
                 TextButton(onClick = { scope.launch { load() } }) { Text(LocalDeskStrings.current("重新加载")) }
@@ -451,10 +437,16 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
+                        val isArtist = collection.isArtist
                         BrowseSectionTitle(
-                            if (filterText.isNotBlank() || onlyOffline) "歌曲 · ${visibleSongs.size} / ${songs.size} 首"
-                            else if (rows?.continuation == null) "歌曲 · ${songs.size} 首"
-                            else "歌曲 · ${songs.size} 首…",
+                            when {
+                                isArtist && (filterText.isNotBlank() || onlyOffline) -> "全部歌曲 · ${visibleSongs.size} / ${songs.size} 首"
+                                isArtist && rows?.continuation == null -> "全部歌曲 · ${songs.size} 首"
+                                isArtist -> "全部歌曲 · ${songs.size} 首…"
+                                filterText.isNotBlank() || onlyOffline -> "歌曲 · ${visibleSongs.size} / ${songs.size} 首"
+                                rows?.continuation == null -> "歌曲 · ${songs.size} 首"
+                                else -> "歌曲 · ${songs.size} 首…"
+                            },
                             compact = compact,
                         )
                         FilterChip(
@@ -467,7 +459,12 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                         value = filterText,
                         onValueChange = { filterText = it.take(80) },
                         singleLine = true,
-                        placeholder = { Text(LocalDeskStrings.current("在歌单内搜索歌曲或歌手…"), fontSize = 13.sp) },
+                        placeholder = {
+                            Text(
+                                LocalDeskStrings.current(if (collection.isArtist) "搜索该歌手的歌曲…" else "在歌单内搜索歌曲或歌手…"),
+                                fontSize = 13.sp,
+                            )
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(999.dp),
                     )
@@ -512,6 +509,17 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
             }
             rows?.continuation?.let { token ->
                 item { TextButton(enabled = !busy && !shuffleRequested, onClick = { scope.launch { load(token) } }) { Text(LocalDeskStrings.current("加载更多")) } }
+            }
+            if (collection?.isArtist == true && rows?.shelves?.isNotEmpty() == true) {
+                itemsIndexed(rows.shelves, key = { idx, sh -> "artist-shelf:$idx:${sh.title}" }) { _, shelf ->
+                    HomeRecommendationShelf(
+                        shelf = shelf,
+                        play = { track, list -> vm.play(track, list) },
+                        open = open,
+                        cardWidthDp = if (compact) 108 else 144,
+                        compact = compact,
+                    )
+                }
             }
         }
     }
@@ -594,7 +602,9 @@ private fun LocalRecapPanel(vm: DeskViewModel) {
 @Composable
 private fun ArtistHeroCard(
     item: MusicCollection,
+    songCount: Int,
     playEnabled: Boolean,
+    onPlayAll: () -> Unit,
     onShuffle: () -> Unit,
     onRadio: () -> Unit,
     onOpenOfficial: (() -> Unit)?,
@@ -614,16 +624,33 @@ private fun ArtistHeroCard(
                 if (item.subtitle.isNotBlank()) {
                     RawText(item.subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
                 }
+                if (songCount > 0) {
+                    Text("全部歌曲 · $songCount 首", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Button(
+                onClick = onPlayAll,
+                enabled = playEnabled,
+                modifier = if (compact) Modifier.height(34.dp) else Modifier,
+                contentPadding = if (compact) PaddingValues(horizontal = 12.dp, vertical = 0.dp) else ButtonDefaults.ContentPadding,
+            ) {
+                PlayerIcon(Glyph.Play, null, if (playEnabled) colors.onPrimary else colors.onSurfaceVariant, 16)
+                Spacer(Modifier.width(5.dp))
+                Text(LocalDeskStrings.current("播放全部"), fontSize = if (compact) 12.sp else 14.sp)
+            }
+            FilledTonalButton(
                 onClick = onShuffle,
                 enabled = playEnabled,
                 modifier = if (compact) Modifier.height(34.dp) else Modifier,
                 contentPadding = if (compact) PaddingValues(horizontal = 12.dp, vertical = 0.dp) else ButtonDefaults.ContentPadding,
             ) {
-                PlayerIcon(Glyph.Shuffle, null, if (playEnabled) colors.onPrimary else colors.onSurfaceVariant, 16)
+                PlayerIcon(Glyph.Shuffle, null, if (playEnabled) colors.onSecondaryContainer else colors.onSurfaceVariant, 16)
                 Spacer(Modifier.width(5.dp))
                 Text(LocalDeskStrings.current("随机播放"), fontSize = if (compact) 12.sp else 14.sp)
             }

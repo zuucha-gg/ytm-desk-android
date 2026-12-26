@@ -37,6 +37,7 @@ internal data class RichSearchSuggestion(
     val collection: MusicCollection? = null,
 )
 internal data class CatalogShelf(val title: String, val tracks: List<Track>, val collections: List<MusicCollection>)
+internal data class ArtistSongsEndpoint(val browseId: String, val params: String? = null)
 internal data class CatalogPage(val tracks: List<Track>, val collections: List<MusicCollection>, val continuation: String?,
     val shelves: List<CatalogShelf> = emptyList(), val editable: Boolean = false,
     val playlistEntryIds: Map<String, String> = emptyMap(), val guestFallback: Boolean = false,
@@ -65,6 +66,77 @@ object CatalogParser {
         val url = (renderer?.get("urlCanonical") as? JsonPrimitive)?.contentOrNull?.toHttpUrlOrNull()
         if (url == null || !url.isHttps || url.host !in setOf("music.youtube.com", "www.youtube.com", "youtube.com")) return null
         return url.queryParameter("list")?.takeIf { it.matches(Regex("OLAK5uy_[A-Za-z0-9_-]{1,160}")) }
+    }
+
+    private val artistSongsBrowseId = Regex("(?:VL|MPAD)[A-Za-z0-9_-]{1,160}")
+
+    /**
+     * Extracts the "All Songs" browse/playlist endpoint from an InnerTube Artist browse response
+     * (`musicShelfRenderer.bottomEndpoint`, `moreContentButton`, `title.runs[].navigationEndpoint`,
+     * or `watchPlaylistEndpoint` fallback).
+     */
+    internal fun artistSongsEndpoint(json: String): ArtistSongsEndpoint? = runCatching {
+        val root = Json.parseToJsonElement(json)
+        val shelves = mutableListOf<JsonObject>()
+        fun collectShelves(node: JsonElement) {
+            when (node) {
+                is JsonObject -> {
+                    (node["musicShelfRenderer"] as? JsonObject)?.let(shelves::add)
+                    node.values.forEach(::collectShelves)
+                }
+                is JsonArray -> node.forEach(::collectShelves)
+                else -> Unit
+            }
+        }
+        collectShelves(root)
+
+        fun extractFromShelf(shelf: JsonObject): ArtistSongsEndpoint? {
+            val candidates = listOf(
+                shelf["bottomEndpoint"],
+                shelf["moreContentButton"],
+                shelf["title"],
+                shelf["header"],
+            )
+            for (candidate in candidates) {
+                val browse = firstObject(candidate, "browseEndpoint")
+                val browseId = first(browse, "browseId")?.takeIf(artistSongsBrowseId::matches)
+                if (browseId != null) {
+                    return ArtistSongsEndpoint(browseId, first(browse, "params"))
+                }
+            }
+            for (candidate in candidates) {
+                val watch = firstObject(candidate, "watchPlaylistEndpoint")
+                val playlistId = first(watch, "playlistId")?.takeIf { it.isNotBlank() && it.length <= 160 }
+                if (playlistId != null) {
+                    val prefixed = if (playlistId.startsWith("VL")) playlistId else "VL$playlistId"
+                    if (artistSongsBrowseId.matches(prefixed)) {
+                        return ArtistSongsEndpoint(prefixed, first(watch, "params"))
+                    }
+                }
+            }
+            return null
+        }
+
+        // Prefer a musicShelfRenderer that actually contains playable song items
+        shelves.firstOrNull { shelf ->
+            first(shelf["contents"], "videoId") != null && extractFromShelf(shelf) != null
+        }?.let(::extractFromShelf)
+            ?: shelves.firstNotNullOfOrNull(::extractFromShelf)
+    }.getOrNull()
+
+    internal fun mergeArtistSongs(
+        primary: List<Track>,
+        fallback: List<Track> = emptyList(),
+        maxTracks: Int = 1_000,
+    ): List<Track> {
+        val cap = maxTracks.coerceAtLeast(1)
+        val out = linkedMapOf<String, Track>()
+        val source = if (primary.isNotEmpty()) primary + fallback else fallback
+        for (track in source) {
+            if (out.size >= cap) break
+            if (track.id.isNotBlank()) out.putIfAbsent(track.id, track)
+        }
+        return out.values.toList()
     }
 
     internal fun page(json: String, albumTracksOnly: Boolean = false, album: MusicCollection? = null,

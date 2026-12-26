@@ -261,9 +261,62 @@ class YouTubeGateway internal constructor(
             check(reply.status.value in 200..299)
             return CatalogParser.page(reply.bodyAsText())
         }
+        if (item.isArtist) {
+            if (continuation != null) {
+                val body = browseBody(item.id, continuation, signedIn)
+                return CatalogParser.page(body)
+            }
+            val overviewBody = browseBody(item.id, null, signedIn, item.browseParams)
+            val overview = CatalogParser.page(overviewBody, preserveShelves = true)
+            val songsEndpoint = CatalogParser.artistSongsEndpoint(overviewBody)
+            if (songsEndpoint != null) {
+                val fetchedSongs = mutableListOf<Track>()
+                var nextToken: String? = null
+                val seenTokens = hashSetOf<String>()
+                try {
+                    val firstBody = browseBody(songsEndpoint.browseId, null, signedIn, songsEndpoint.params)
+                    val firstPage = CatalogParser.page(firstBody)
+                    fetchedSongs += firstPage.tracks
+                    nextToken = firstPage.continuation
+                    var extraPages = 0
+                    while (nextToken != null && extraPages < 5 && fetchedSongs.size < 500 && seenTokens.add(nextToken)) {
+                        val moreBody = browseBody(songsEndpoint.browseId, nextToken, signedIn)
+                        val morePage = CatalogParser.page(moreBody)
+                        if (morePage.tracks.isEmpty()) {
+                            nextToken = null
+                            break
+                        }
+                        fetchedSongs += morePage.tracks
+                        nextToken = morePage.continuation.takeUnless { it == nextToken }
+                        extraPages++
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Diagnostics.record("catalog.artist_songs.failed", error)
+                }
+                val mergedTracks = CatalogParser.mergeArtistSongs(
+                    primary = fetchedSongs,
+                    fallback = overview.tracks + overview.shelves.flatMap { it.tracks },
+                )
+                // Keep non-song shelves (Albums / Singles / Related Artists) without duplicating the short top-5 preview
+                val nonSongShelves = overview.shelves.filter { it.collections.isNotEmpty() }
+                return overview.copy(
+                    tracks = mergedTracks,
+                    shelves = nonSongShelves,
+                    continuation = nextToken,
+                )
+            }
+            val fallbackTracks = CatalogParser.mergeArtistSongs(
+                primary = overview.tracks,
+                fallback = overview.shelves.flatMap { it.tracks },
+            )
+            val nonSongShelves = overview.shelves.filter { it.collections.isNotEmpty() }
+            return overview.copy(tracks = fallbackTracks, shelves = nonSongShelves)
+        }
         if (!item.isAlbum) {
             val body = browseBody(item.id, continuation, signedIn, item.browseParams)
-            return CatalogParser.page(body, preserveShelves = item.isArtist)
+            return CatalogParser.page(body, preserveShelves = false)
         }
         val body = browseBody(item.id, continuation, signedIn)
         val page = CatalogParser.page(body, albumTracksOnly = true, album = item)

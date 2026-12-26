@@ -75,6 +75,9 @@ internal class LyricTranslator(context: Context) {
         .callTimeout(22, TimeUnit.SECONDS).followRedirects(false)
         .followSslRedirects(false).build()
     private val netease = NeteaseTranslations(client)
+    private val bingTokenLock = Mutex()
+    @Volatile private var bingToken = ""
+    @Volatile private var bingTokenExpiresAt = 0L
     @Volatile private var googleRetryAfter = 0L
     private val diagnosticLog = MutableStateFlow<List<TranslationDiagnostic>>(emptyList())
     val diagnostics = diagnosticLog.asStateFlow()
@@ -230,6 +233,27 @@ internal class LyricTranslator(context: Context) {
                 "AI 补译 $count 行 (${endpoint.model})"
             }
         }
+        if (remaining().isNotEmpty()) {
+            stage("Bing 翻译", 15_000) {
+                val groups = remaining().groupBy { it.value.text }
+                val uniqueLines = groups.keys.toList()
+                var count = 0
+                for (batch in uniqueLines.chunked(20)) {
+                    val translated = withContext(Dispatchers.IO) { bingBatch(batch, profile.target) }
+                    val mapped = buildMap {
+                        batch.forEachIndexed { idx, line ->
+                            val text = translated.getOrNull(idx)
+                            if (!text.isNullOrBlank()) {
+                                groups.getValue(line).forEach { put(it.index, text) }
+                            }
+                        }
+                    }
+                    count += mapped.size
+                    merge("Bing 翻译", mapped)
+                }
+                if (count == 0) "未返回译文" else "补译 $count 行"
+            }
+        }
         if (remaining().isNotEmpty() && SystemClock.elapsedRealtime() >= googleRetryAfter) {
             stage("Google 翻译", 25_000) {
                 val groups = remaining().groupBy { it.value.text }
@@ -282,6 +306,60 @@ internal class LyricTranslator(context: Context) {
         }
     }
 
+    private suspend fun fetchBingToken(): String {
+        val now = SystemClock.elapsedRealtime()
+        if (bingToken.isNotEmpty() && now < bingTokenExpiresAt) return bingToken
+        return bingTokenLock.withLock {
+            val refreshedNow = SystemClock.elapsedRealtime()
+            if (bingToken.isNotEmpty() && refreshedNow < bingTokenExpiresAt) return@withLock bingToken
+            val req = Request.Builder().url("https://edge.microsoft.com/translate/auth").get().build()
+            val token = client.newCall(req).awaitResponse().use { reply ->
+                if (!reply.isSuccessful) throw LyricSourceHttpException(reply.code)
+                checkNotNull(reply.body).byteStream().readLimited(16_384).toString(Charsets.UTF_8).trim()
+            }
+            require(token.isNotBlank()) { "Empty Bing auth token" }
+            bingToken = token
+            bingTokenExpiresAt = SystemClock.elapsedRealtime() + 8L * 60 * 1000
+            token
+        }
+    }
+
+    private suspend fun bingBatch(lines: List<String>, target: String): List<String?> {
+        if (lines.isEmpty()) return emptyList()
+        val token = fetchBingToken()
+        val toLang = when (target) {
+            "简体中文" -> "zh-Hans"
+            "繁體中文" -> "zh-Hant"
+            "日本語" -> "ja"
+            "한국어" -> "ko"
+            "Bahasa Melayu" -> "ms"
+            else -> "en"
+        }
+        val url = requireNotNull("https://api-edge.cognitive.microsofttranslator.com/translate".toHttpUrlOrNull()).newBuilder()
+            .addQueryParameter("to", toLang)
+            .addQueryParameter("api-version", "3.0")
+            .build()
+        val payload = buildJsonArray {
+            lines.forEach { raw ->
+                addJsonObject { put("Text", LrcParser.normalizeText(raw)) }
+            }
+        }.toString()
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        return client.newCall(req).awaitResponse().use { reply ->
+            if (reply.code == 401) {
+                bingToken = ""
+                bingTokenExpiresAt = 0L
+            }
+            if (!reply.isSuccessful) throw LyricSourceHttpException(reply.code)
+            val raw = checkNotNull(reply.body).byteStream().readLimited(262_144).toString(Charsets.UTF_8)
+            parseBingBatchTranslations(raw, lines.size)
+        }
+    }
+
     private suspend fun google(text: String, target: String): String? {
         val language = when (target) {
             "简体中文" -> "zh-CN"
@@ -307,4 +385,14 @@ internal fun parseGoogleTranslation(raw: String): String? {
     val segments = (Json.parseToJsonElement(raw) as? JsonArray)?.firstOrNull() as? JsonArray
     return segments.orEmpty().mapNotNull { (it as? JsonArray)?.firstOrNull()?.let { part -> (part as? JsonPrimitive)?.contentOrNull } }
         .joinToString("").trim().takeIf { it.isNotEmpty() && it.length <= 1200 }
+}
+
+internal fun parseBingBatchTranslations(raw: String, expectedCount: Int): List<String?> {
+    val arr = runCatching { Json.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: return List(expectedCount) { null }
+    return List(expectedCount) { idx ->
+        val obj = arr.getOrNull(idx) as? JsonObject ?: return@List null
+        val translations = obj["translations"] as? JsonArray ?: return@List null
+        val first = translations.firstOrNull() as? JsonObject ?: return@List null
+        first["text"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && it.length <= 1200 }
+    }
 }
