@@ -147,6 +147,9 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     internal suspend fun searchSuggestionsRich(query: String) = gateway.searchSuggestionsRich(query)
     internal suspend fun explore(section: ExploreSection, token: String?) = gateway.explore(section, token)
     internal val librarySignedIn get() = gateway.signedIn
+    private val signedInMutable = MutableStateFlow(gateway.signedIn)
+    internal val signedInState = signedInMutable.asStateFlow()
+    private var announceLoginOnNextProfile = false
     internal val externalDownloadsAvailable get() = offline.supportsExternalStorage()
     internal val localTracks = desk.localMusic.tracks
     internal val offlineToast = desk.offlineToast
@@ -715,14 +718,23 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun refreshAccount() {
         refreshSavedAccounts()
+        val nowSignedIn = gateway.signedIn
+        signedInMutable.value = nowSignedIn
         if (observedCookie != gateway.api.cookie) {
+            val becameSignedIn = nowSignedIn && observedCookie != gateway.api.cookie
             observedCookie = gateway.api.cookie
             autoDownloadLikedChecked = false
             homeRecapsMutable.value = emptyList()
+            if (becameSignedIn) {
+                announceLoginOnNextProfile = true
+                viewModelScope.launch {
+                    runCatching { libraryPage(LibraryCategory.Playlists, null) }
+                }
+            }
             home()
         }
         refreshAccountProfile()
-        if (gateway.signedIn && !autoDownloadLikedChecked && preferences.state.value.autoDownloadLiked) {
+        if (nowSignedIn && !autoDownloadLikedChecked && preferences.state.value.autoDownloadLiked) {
             autoDownloadLikedChecked = true
             downloadLikedCollection()
         }
@@ -734,8 +746,10 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     }
     internal fun refreshAccountProfile() {
         refreshSavedAccounts()
+        signedInMutable.value = gateway.signedIn
         if (!gateway.signedIn) {
             accountProfileMutable.value = AccountProfile()
+            announceLoginOnNextProfile = false
             return
         }
         viewModelScope.launch {
@@ -747,6 +761,19 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
                     refreshSavedAccounts()
                 }
             }
+            if (announceLoginOnNextProfile) {
+                announceLoginOnNextProfile = false
+                val msg = if (profile.name.isNotBlank()) "已登录：${profile.name}" else "已登录"
+                desk.offlineToast.tryEmit(msg)
+            }
+        }
+    }
+    internal fun prepareForFreshLogin() {
+        runCatching {
+            val cm = android.webkit.CookieManager.getInstance()
+            cm.removeAllCookies(null)
+            cm.flush()
+            android.webkit.WebStorage.getInstance().deleteAllData()
         }
     }
     internal fun switchAccount(id: String) {
@@ -758,33 +785,45 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    internal fun removeAccount(id: String) {
+    internal fun removeAccount(id: String, showLogoutToast: Boolean = false) {
         val active = activeAccountIdMutable.value
         secrets.removeAccount(id)
         if (active == id) {
             controller?.pause()
             if (!secrets.restore(gateway.api)) {
                 gateway.api.cookie = null; gateway.api.visitorData = null; gateway.api.dataSyncId = null; gateway.api.authUser = "0"
-                android.webkit.CookieManager.getInstance().removeAllCookies(null)
-                android.webkit.CookieManager.getInstance().flush()
+                prepareForFreshLogin()
+                viewModelScope.launch { desk.offlineLibrarySnapshot.clearAccountData() }
+                catalogCollectionsMutable.value = emptyList()
+                homeFeedMutable.value = null
+                homeRecapsMutable.value = emptyList()
             }
             accountProfileMutable.value = AccountProfile()
         }
+        signedInMutable.value = gateway.signedIn
         refreshAccount()
+        if (showLogoutToast) {
+            desk.offlineToast.tryEmit("已退出登录")
+        }
     }
     fun logout() {
         val active = activeAccountIdMutable.value
         if (active != null) {
-            removeAccount(active)
+            removeAccount(active, showLogoutToast = true)
             return
         }
         controller?.pause()
         secrets.clear()
         gateway.api.cookie = null; gateway.api.visitorData = null; gateway.api.dataSyncId = null; gateway.api.authUser = "0"
-        android.webkit.CookieManager.getInstance().removeAllCookies(null)
-        android.webkit.CookieManager.getInstance().flush()
+        prepareForFreshLogin()
+        viewModelScope.launch { desk.offlineLibrarySnapshot.clearAccountData() }
+        catalogCollectionsMutable.value = emptyList()
+        homeFeedMutable.value = null
+        homeRecapsMutable.value = emptyList()
         accountProfileMutable.value = AccountProfile()
+        signedInMutable.value = false
         refreshAccount()
+        desk.offlineToast.tryEmit("已退出登录")
     }
     internal fun getNeteaseLink(trackId: String): String = translator.getNeteaseLink(trackId)
     internal fun setNeteaseLink(trackId: String, value: String): String {

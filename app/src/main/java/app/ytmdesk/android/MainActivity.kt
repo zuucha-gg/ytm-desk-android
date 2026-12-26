@@ -2022,13 +2022,23 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
             confirmButton = { TextButton(onClick = { editHomeOpen = false }) { Text("完成") } },
         )
     }
+    var confirmLogout by remember { mutableStateOf(false) }
+    fun launchLogin(fresh: Boolean) {
+        if (state.isOffline) {
+            android.widget.Toast.makeText(context, strings("当前处于离线模式，请联网后再登录"), android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (fresh) vm.prepareForFreshLogin()
+        context.startActivity(Intent(context, LoginActivity::class.java).putExtra(LoginActivity.EXTRA_FRESH_LOGIN, fresh))
+    }
     if (accountMenu) {
         val profile by vm.accountProfile.collectAsStateWithLifecycle()
         val accounts by vm.savedAccounts.collectAsStateWithLifecycle()
         val activeAccountId by vm.activeAccountId.collectAsStateWithLifecycle()
+        val signedIn by vm.signedInState.collectAsStateWithLifecycle()
         AlertDialog(onDismissRequest = { accountMenu = false }, title = { Text("YouTube Music 账号与多账号切换") },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (profile.name.isNotBlank() || profile.avatar.startsWith("https://")) {
+            if (signedIn && (profile.name.isNotBlank() || profile.avatar.startsWith("https://"))) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(bottom = 4.dp)) {
                     if (profile.avatar.startsWith("https://")) {
@@ -2038,6 +2048,17 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                     Column {
                         if (profile.name.isNotBlank()) RawText(profile.name, fontWeight = FontWeight.Bold)
                         if (profile.handle.isNotBlank()) RawText(profile.handle, color = Muted, fontSize = 12.sp)
+                    }
+                }
+            } else if (!signedIn) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("未登录账号", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("登录 YouTube Music 同步歌单与赞过的音乐", fontSize = 12.sp, color = Muted)
                     }
                 }
             }
@@ -2065,6 +2086,19 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
                     }
                 }
             }
+            if (signedIn) {
+                HorizontalDivider()
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { accountMenu = false; launchLogin(fresh = true) },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("切换账号", fontSize = 12.sp) }
+                    TextButton(
+                        onClick = { accountMenu = false; confirmLogout = true },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("退出登录", fontSize = 12.sp, color = colors.error) }
+                }
+            }
             HorizontalDivider()
             Text("登录会话加密保存在此应用内，与旧版和电脑端分开。", fontSize = 12.sp, color = Muted)
             TextButton(onClick = {
@@ -2078,8 +2112,24 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
             }
             TextButton(onClick = ::exportDiagnostics, enabled = !exportingDiagnostics) { Text("导出诊断日志") }
         } },
-        confirmButton = { TextButton(onClick = { accountMenu = false; context.startActivity(Intent(context, LoginActivity::class.java)) }) { Text("添加 / 登录账号") } },
-        dismissButton = { TextButton(onClick = { accountMenu = false; vm.logout() }) { Text("退出当前") } })
+        confirmButton = { TextButton(onClick = { accountMenu = false; launchLogin(fresh = !signedIn) }) { Text(if (signedIn) "添加账号" else "登录 YouTube Music") } },
+        dismissButton = { TextButton(onClick = { accountMenu = false }) { Text("关闭") } })
+    }
+    if (confirmLogout) {
+        AlertDialog(
+            onDismissRequest = { confirmLogout = false },
+            title = { Text("确认退出登录？") },
+            text = { Text("退出登录后，已下载的离线歌曲、主题、均衡器和本地设置都会保留，不会被删除。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLogout = false
+                    vm.logout()
+                }) { Text("退出登录", color = colors.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLogout = false }) { Text("取消") }
+            },
+        )
     }
     DeskContextMenuSheet(
         target = contextTarget,

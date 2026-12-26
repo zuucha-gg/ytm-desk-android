@@ -11,6 +11,7 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -36,10 +37,19 @@ class LoginActivity : ComponentActivity() {
     private var web: WebView? = null
     private var lastStage: String? = null
     private var failedNavigation = false
+    private var savingSession = false
     private val strings by lazy { DeskStrings.load(this, DeskLanguage.load(this)) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.getBooleanExtra(EXTRA_FRESH_LOGIN, false) == true) {
+            runCatching {
+                val cm = CookieManager.getInstance()
+                cm.removeAllCookies(null)
+                cm.flush()
+                WebStorage.getInstance().deleteAllData()
+            }
+        }
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; fitsSystemWindows = true }
         status = TextView(this).apply { text = strings("正在打开 Google 登录。") }
         save = Button(this).apply {
@@ -114,7 +124,15 @@ class LoginActivity : ComponentActivity() {
 
         override fun onPageFinished(view: WebView, url: String) {
             val uri = Uri.parse(url)
-            if (failedNavigation || uri.host != "accounts.google.com") return
+            if (failedNavigation) return
+            if (uri.host == MUSIC_HOST && !savingSession) {
+                val cookie = CookieManager.getInstance().getCookie("https://music.youtube.com").orEmpty()
+                if (hasSupportedLoginCookie(cookie)) {
+                    saveSession()
+                    return
+                }
+            }
+            if (uri.host != "accounts.google.com") return
             if (uri.pathSegments.any { it in setOf("rejected", "deniedsigninrejected", "disallowed_useragent") }) {
                 Diagnostics.record("account.login.google_rejected")
                 status.text = strings("Google 拒绝了这次登录。可以在系统浏览器检查账号能否登录。")
@@ -155,6 +173,7 @@ class LoginActivity : ComponentActivity() {
 
     private fun saveSession() {
         val view = web ?: return
+        if (savingSession) return
         if (view.url?.let { Uri.parse(it).host } != MUSIC_HOST) return
         val manager = CookieManager.getInstance()
         val cookie = manager.getCookie("https://music.youtube.com").orEmpty()
@@ -163,6 +182,7 @@ class LoginActivity : ComponentActivity() {
             status.text = strings("YouTube Music 还没有有效的登录会话，请确认网页已登录。")
             return
         }
+        savingSession = true
         save.isEnabled = false
         status.text = strings("正在保存登录资料。")
         view.evaluateJavascript(READ_MUSIC_CONFIG) { raw ->
@@ -187,6 +207,7 @@ class LoginActivity : ComponentActivity() {
                     throw cancelled
                 } catch (failure: Exception) {
                     Diagnostics.record("account.login.save_failed", failure)
+                    savingSession = false
                     status.text = strings("无法保存登录会话，请重试。")
                     save.isEnabled = true
                 }
@@ -205,10 +226,11 @@ class LoginActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private companion object {
-        const val MUSIC_HOST = "music.youtube.com"
-        const val SIGN_IN = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com"
-        const val READ_MUSIC_CONFIG = """(function () {
+    companion object {
+        const val EXTRA_FRESH_LOGIN = "fresh_login"
+        private const val MUSIC_HOST = "music.youtube.com"
+        private const val SIGN_IN = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com"
+        private const val READ_MUSIC_CONFIG = """(function () {
           function read(key) {
             var ytcfg = window.ytcfg;
             var value = ytcfg && typeof ytcfg.get === 'function' ? ytcfg.get(key) : null;

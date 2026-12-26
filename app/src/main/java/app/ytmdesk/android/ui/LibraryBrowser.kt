@@ -92,6 +92,7 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
         }
     }
     val isLocal = collection == null && category == LibraryCategory.Local
+    val signedIn by vm.signedInState.collectAsStateWithLifecycle()
     val options by vm.preferences.state.collectAsStateWithLifecycle()
     var permissionGranted by remember { mutableStateOf(vm.hasLocalMusicPermission()) }
     val audioPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -114,8 +115,9 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
         filterText = ""
     }
     var autoPagesLoaded by remember(collection?.key) { mutableIntStateOf(0) }
-    LaunchedEffect(collection?.key, category, vm.librarySignedIn, options.localMusicFolders, state.isOffline) {
-        if (collection != null || vm.librarySignedIn || isLocal || state.isOffline) load()
+    LaunchedEffect(collection?.key, category, signedIn, options.localMusicFolders, state.isOffline) {
+        if (collection != null || signedIn || isLocal || state.isOffline) load()
+        else page = null
     }
     LaunchedEffect(collection?.key, page?.continuation, busy) {
         val nextTok = page?.continuation ?: return@LaunchedEffect
@@ -193,8 +195,23 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                 }
             }
         }
-        if (collection == null && !vm.librarySignedIn && !isRecap && !isLocal && !state.isOffline) {
-            TextButton(onClick = signIn, modifier = Modifier.padding(12.dp)) { Text(LocalDeskStrings.current("登录以查看保存的歌单和账号记录")) }
+        if (collection == null && !signedIn && !isRecap && !isLocal && !state.isOffline) {
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("未登录账号", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("登录 YouTube Music 同步歌单与赞过的音乐", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = signIn) { Text("登录 YouTube Music") }
+                        OutlinedButton(onClick = openDownloads) { Text("已下载曲库") }
+                    }
+                }
+            }
             return
         }
         if (busy || shuffleRequested) LinearProgressIndicator(Modifier.fillMaxWidth())

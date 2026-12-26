@@ -1,0 +1,32 @@
+name: YTMobileNext
+options:
+  bundleIdPrefix: app.ytmdesk
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+targets:
+  YTMobileNext:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: YTMobileNext
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.ytmdesk.ios
+        PRODUCT_NAME: YTMobileNext
+        MARKETING_VERSION: "1.1.7"
+        CURRENT_PROJECT_VERSION: "64"
+        GENERATE_INFOPLIST_FILE: false
+        INFOPLIST_FILE: YTMobileNext/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: "5.9"
+        CODE_SIGN_STYLE: Automatic
+        SUPPORTS_MACCATALYST: false
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: false

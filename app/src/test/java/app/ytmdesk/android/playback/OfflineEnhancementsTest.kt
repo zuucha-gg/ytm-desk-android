@@ -234,4 +234,35 @@ class OfflineEnhancementsTest {
             assertEquals(1, nonTransientAttempts)
         }
     }
+
+    @Test
+    fun logoutClearsAccountSnapshotWhilePreservingOfflineFilesAndSettings() = runBlocking {
+        val dir = Files.createTempDirectory("logout-snapshot-test").toFile()
+        try {
+            val snapshotFile = dir.resolve("offline_library_snapshot.json")
+            val offlineAudioDir = dir.resolve("offline/abcdefghijk").apply { mkdirs() }
+            val offlineAudioFile = offlineAudioDir.resolve("audio").apply { writeText("local-audio-bytes") }
+            val store = OfflineLibrarySnapshotStore(snapshotFile)
+
+            store.savePlaylists(listOf(MusicCollection("VLPL999", "My Private Playlist", "Playlist")))
+            store.saveLikedTracks(listOf(Track("abcdefghijk", "Liked Track", "Artist")))
+            store.saveCollectionTracks("VLPL999", listOf(Track("12345678901", "Song 1", "Artist")))
+            assertTrue(snapshotFile.exists())
+
+            // Simulate logout: clears account-scoped snapshot data only
+            store.clearAccountData()
+
+            val afterLogout = OfflineLibrarySnapshotStore(snapshotFile).read()
+            assertTrue(afterLogout.playlists.isEmpty())
+            assertTrue(afterLogout.likedTracks.isEmpty())
+            assertTrue(afterLogout.collectionTracks.isEmpty())
+            assertFalse(snapshotFile.exists())
+
+            // Offline downloaded audio must remain completely untouched
+            assertTrue(offlineAudioFile.isFile)
+            assertEquals("local-audio-bytes", offlineAudioFile.readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

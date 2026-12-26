@@ -14,6 +14,9 @@ internal data class OfflineLibrarySnapshotData(
     val likedTracks: List<Track> = emptyList(),
     val collectionTracks: Map<String, List<Track>> = emptyMap(),
 ) {
+    fun clearedForLogout(): OfflineLibrarySnapshotData =
+        OfflineLibrarySnapshotData(updatedAtMs = 0L, playlists = emptyList(), likedTracks = emptyList(), collectionTracks = emptyMap())
+
     fun encode(): String = buildJsonObject {
         put("version", 1)
         put("updatedAtMs", updatedAtMs)
@@ -161,6 +164,18 @@ internal class OfflineLibrarySnapshotStore(private val file: File) {
             likedTracks = nextLiked,
             collectionTracks = current.collectionTracks + (collectionKey to deduped),
         )
+    }
+
+    suspend fun clearAccountData() = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val empty = OfflineLibrarySnapshotData()
+            cached = empty
+            runCatching {
+                if (file.exists()) file.delete()
+                val tmp = File(file.parentFile, "${file.name}.tmp")
+                if (tmp.exists()) tmp.delete()
+            }
+        }
     }
 
     private suspend fun update(transform: (OfflineLibrarySnapshotData) -> OfflineLibrarySnapshotData) =
